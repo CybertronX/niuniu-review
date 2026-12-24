@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#4f46e5">
+  <meta name="description" content="牛牛复习：习思想与纲要期末刷题助手，支持随机抽题、简答挖空、错题本、自建题库与笔记。">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="牛牛复习">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%234f46e5'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle' fill='white' font-family='sans-serif'%3E%E7%89%9B%3C/text%3E%3C/svg%3E">
+  <title>牛牛复习</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="#" id="brandLink" aria-label="返回刷题首页">
+          <span class="logo" aria-hidden="true">牛</span>
+          <span class="brand-copy">
+            <strong>牛牛复习</strong>
+            <small>新思想 · 纲要</small>
+          </span>
+        </a>
+
+        <nav class="tabs" id="tabs" aria-label="主导航">
+          <button class="tab active" data-tab="quiz" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H19v16H6.5A2.5 2.5 0 0 0 4 21.5v-16Z"/><path d="M8 7h7M8 11h7M8 15h4"/></svg>
+            刷题
+          </button>
+          <button class="tab" data-tab="recite" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5C10.5 5 8.5 4.5 5 4.5v13c3.5 0 5.5.5 7 2 1.5-1.5 3.5-2 7-2v-13c-3.5 0-5.5.5-7 2Z"/><path d="M12 6.5v13"/></svg>
+            背知识点
+          </button>
+          <button class="tab" data-tab="wrong" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16l-7-3.5L5 20V4Z"/><path d="M9 9.5h6M9 13h4"/></svg>
+            错题本
+            <span class="tab-badge" id="badgeWrong" hidden>0</span>
+          </button>
+          <button class="tab" data-tab="fav" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.8 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7L6.8 20l1-5.9L3.5 10l5.9-.9L12 3.8Z"/></svg>
+            收藏夹
+            <span class="tab-badge" id="badgeFav" hidden>0</span>
+          </button>
+          <button class="tab" data-tab="custom" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l10-10-4-4L4 16v4Z"/><path d="m13.5 5.5 4 4"/><path d="M14 20h6"/></svg>
+            自建
+          </button>
+          <button class="tab" data-tab="stats" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+            数据统计
+          </button>
+        </nav>
+
+        <div class="topbar-actions">
+          <button class="btn btn-primary btn-sm install-btn" id="installBtn" type="button" hidden>安装 App</button>
+          <span class="today-pill" id="todayPill">今日 0 题</span>
+          <button class="icon-btn" id="themeBtn" type="button" aria-label="切换深浅色" title="切换深浅色">
+            <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2 12h2.5M19.5 12H22M4.2 19.8 6 18M18 6l1.8-1.8"/></svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15.2A8.2 8.2 0 0 1 8.8 4 8.5 8.5 0 1 0 20 15.2Z"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <section class="view" id="view-quiz" aria-label="刷题"></section>
+      <section class="view" id="view-recite" aria-label="背知识点" hidden></section>
+      <section class="view" id="view-wrong" aria-label="错题本" hidden></section>
+      <section class="view" id="view-fav" aria-label="收藏夹" hidden></section>
+      <section class="view" id="view-custom" aria-label="自建题库与笔记" hidden></section>
+      <section class="view" id="view-stats" aria-label="数据统计" hidden></section>
+    </main>
+
+    <footer class="footer">
+      <p>题目来源：上传的两份期末复习资料 · 支持自建题目与笔记 · 答案以原资料为准</p>
+      <p class="footer-dim">刷题记录只保存在当前浏览器，不会上传到网络。</p>
+    </footer>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <div class="modal-backdrop" id="modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <h3 id="modalTitle">确认操作</h3>
+      <p id="modalBody"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="modalCancel" type="button">取消</button>
+        <button class="btn btn-danger" id="modalOk" type="button">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="data.js"></script>
+  <script src="quiz.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
