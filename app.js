@@ -10,23 +10,61 @@ const COURSES = {
   ...DATA.meta.courses,
   own: { id: 'own', name: '我的题库', short: '自建', desc: '自己添加的题目' },
 };
+const CUSTOM_COURSE_RE = /^cc-[a-z0-9-]+$/i;
+let ALL_COURSES = { ...COURSES };
 const TYPE_NAMES = { single: '单选', multiple: '多选', judge: '判断', cloze: '填空' };
 const TYPE_LABELS = { single: '单选题', multiple: '多选题', judge: '判断题', cloze: '填空题（简答挖空）' };
 const STORAGE_KEY = 'final_quiz_state_v2';
 const DEFAULT_SETUP = { course: 'all', types: [], range: 'all', count: 20, order: 'random', shuffleOptions: false };
 const MASTERED_LINE = 80;
 
+function normalizeCustomCourse(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = typeof raw.id === 'string' && CUSTOM_COURSE_RE.test(raw.id) ? raw.id : '';
+  const name = String(raw.name || '').trim().slice(0, 30);
+  if (!id || !name) return null;
+  const short = String(raw.short || '').trim().slice(0, 6) || name.slice(0, 4);
+  return { id, name, short, createdAt: Number(raw.createdAt) || Date.now() };
+}
+
+function buildCourseMap(customCourses) {
+  const map = { ...COURSES };
+  (Array.isArray(customCourses) ? customCourses : []).forEach(c => {
+    map[c.id] = { id: c.id, name: c.name, short: c.short, custom: true };
+  });
+  return map;
+}
+
+function syncCourseMap() {
+  ALL_COURSES = buildCourseMap(state && Array.isArray(state.customCourses) ? state.customCourses : []);
+}
+
 function courseMeta(course) {
-  if (course === 'own') return { name: '我的题库', short: '自建' };
-  const c = DATA.meta.courses[course] || DATA.meta.courses.xin;
+  const c = ALL_COURSES[course] || COURSES[course] || COURSES.own;
   return { name: c.name, short: c.short };
+}
+
+function courseTone(course) {
+  return course === 'xin' ? 'xin' : course === 'gangyao' ? 'gangyao' : 'own';
+}
+
+function courseList() {
+  const list = [
+    { id: 'xin', name: DATA.meta.courses.xin.name, short: DATA.meta.courses.xin.short },
+    { id: 'gangyao', name: DATA.meta.courses.gangyao.name, short: DATA.meta.courses.gangyao.short },
+  ];
+  const custom = state && Array.isArray(state.customCourses) ? state.customCourses : [];
+  custom.forEach(c => list.push({ id: c.id, name: c.name, short: c.short }));
+  if (QUESTIONS.some(q => q.course === 'own')) list.push({ id: 'own', name: '我的题库', short: '自建' });
+  return list;
 }
 
 function normalizeCustomQuestion(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const id = typeof raw.id === 'string' && raw.id ? raw.id : '';
   const type = ['single', 'multiple', 'judge', 'cloze'].includes(raw.type) ? raw.type : '';
-  const course = ['own', 'xin', 'gangyao'].includes(raw.course) ? raw.course : 'own';
+  let course = typeof raw.course === 'string' && raw.course ? raw.course : 'own';
+  if (!['own', 'xin', 'gangyao'].includes(course) && !(CUSTOM_COURSE_RE.test(course) && ALL_COURSES[course])) course = 'own';
   const question = String(raw.question || '').trim();
   if (!id || !type || !question) return null;
   const meta = courseMeta(course);
@@ -84,7 +122,13 @@ function normalizeNote(raw) {
 }
 
 function refreshQuestionIndex() {
+  syncCourseMap();
   const custom = state && Array.isArray(state.customQuestions) ? state.customQuestions : [];
+  custom.forEach(q => {
+    const meta = courseMeta(q.course);
+    q.courseName = meta.name;
+    q.courseShort = meta.short;
+  });
   QUESTIONS = BASE_QUESTIONS.concat(custom);
   BY_ID = new Map(QUESTIONS.map(q => [q.id, q]));
 }
@@ -100,6 +144,7 @@ function defaultState() {
     activity: {},
     session: null,
     draft: null,
+    customCourses: [],
     customQuestions: [],
     notes: [],
   };
@@ -114,9 +159,12 @@ function loadState() {
     rawSetup.types = rawSetup.type && rawSetup.type !== 'all' ? [rawSetup.type] : [];
   }
   delete rawSetup.type;
+  const customCourses = Array.isArray(raw.customCourses) ? raw.customCourses.map(normalizeCustomCourse).filter(Boolean) : [];
+  ALL_COURSES = buildCourseMap(customCourses);
   const customQuestions = Array.isArray(raw.customQuestions) ? raw.customQuestions.map(normalizeCustomQuestion).filter(Boolean) : [];
   const notes = Array.isArray(raw.notes) ? raw.notes.map(normalizeNote).filter(Boolean) : [];
   const validIds = new Set(BASE_QUESTIONS.map(q => q.id).concat(customQuestions.map(q => q.id)));
+  const validCourses = new Set(['all', 'xin', 'gangyao', 'own'].concat(customCourses.map(c => c.id)));
   const s = {
     ...base,
     ...raw,
@@ -127,9 +175,11 @@ function loadState() {
     activity: raw.activity && typeof raw.activity === 'object' ? raw.activity : {},
     session: raw.session && Array.isArray(raw.session.ids) ? raw.session : null,
     draft: null,
+    customCourses,
     customQuestions,
     notes,
   };
+  if (!validCourses.has(s.setup.course)) s.setup.course = 'all';
   const validTypes = ['single', 'multiple', 'judge', 'cloze'];
   s.setup.types = s.setup.types.filter(t => validTypes.includes(t));
   s.setup.shuffleOptions = s.setup.shuffleOptions === true || s.setup.shuffleOptions === 'true';
@@ -161,6 +211,9 @@ let editingNoteId = null;
 let customCourse = 'own';
 let customTypeMode = 'auto';
 let noteCourse = 'general';
+let uploadPreview = null;
+let uploadBusy = false;
+let customListExpanded = false;
 
 function saveState() {
   try {
@@ -333,8 +386,10 @@ function renderReciteView() {
   const root = document.getElementById('view-recite');
   if (!root) return;
   const allCloze = QUESTIONS.filter(q => q.type === 'cloze');
+  const courseOptions = courseList();
+  if (reciteCourse !== 'all' && !courseOptions.some(c => c.id === reciteCourse)) reciteCourse = 'all';
   const list = allCloze.filter(q => reciteCourse === 'all' || q.course === reciteCourse);
-  const ownCloze = allCloze.filter(q => q.course === 'own').length;
+  const customCloze = allCloze.filter(q => q.custom).length;
   const chip = (value, label, count) =>
     `<button type="button" class="chip${reciteCourse === value ? ' active' : ''}" data-recite-course="${value}">${label}<span class="chip-count">${count}</span></button>`;
 
@@ -342,15 +397,13 @@ function renderReciteView() {
     <div class="page-head">
       <div>
         <h1 class="page-title">简答 · 论述挖空背诵</h1>
-        <p class="page-sub">把关键词遮住，先在心里默背，再点开对照。共 ${allCloze.length} 张挖空卡${ownCloze ? `（含自建 ${ownCloze} 张）` : ''}，覆盖两份资料里的全部简答与论述题。</p>
+        <p class="page-sub">把关键词遮住，先在心里默背，再点开对照。共 ${allCloze.length} 张挖空卡${customCloze ? `（含自建/上传 ${customCloze} 张）` : ''}，覆盖题库里的全部简答与论述题。</p>
       </div>
     </div>
     <div class="recite-toolbar">
       <div class="chip-row">
         ${chip('all', '全部', allCloze.length)}
-        ${chip('xin', '习思想', allCloze.filter(q => q.course === 'xin').length)}
-        ${chip('gangyao', '纲要', allCloze.filter(q => q.course === 'gangyao').length)}
-        ${ownCloze ? chip('own', '自建', ownCloze) : ''}
+        ${courseOptions.map(c => chip(c.id, c.short, allCloze.filter(q => q.course === c.id).length)).join('')}
       </div>
       <button type="button" class="btn btn-ghost btn-sm" data-action="recite-reset">全部重新遮挡</button>
     </div>
@@ -359,7 +412,7 @@ function renderReciteView() {
       return `
         <article class="recite-card" data-card="${q.id}">
           <div class="recite-card-head">
-            <span class="badge badge-course ${q.course}">${q.courseShort}</span>
+            <span class="badge badge-course ${courseTone(q.course)}">${q.courseShort}</span>
             <span class="badge badge-type">${escapeHtml(q.section.replace(' · 挖空', ''))}</span>
           </div>
           <h3>${escapeHtml(q.title)}</h3>
@@ -457,7 +510,7 @@ function renderQuestionListItem(q, opts = {}) {
   return `
     <article class="question-item">
       <div class="qi-head">
-        <span class="badge badge-course ${q.course}">${q.courseShort}</span>
+        <span class="badge badge-course ${courseTone(q.course)}">${q.courseShort}</span>
         <span class="badge badge-type type-${q.type}">${q.typeName}</span>
         ${meta}
         <span class="qi-spacer"></span>
@@ -481,6 +534,8 @@ function renderWrongView() {
   const root = document.getElementById('view-wrong');
   if (!root) return;
   const allWrong = state.wrongIds.slice().reverse().map(id => BY_ID.get(id)).filter(Boolean);
+  const courseOptions = courseList();
+  if (wrongCourse !== 'all' && !courseOptions.some(c => c.id === wrongCourse)) wrongCourse = 'all';
   const list = allWrong.filter(q => wrongCourse === 'all' || q.course === wrongCourse);
   const chip = (value, label, count) =>
     `<button type="button" class="chip${wrongCourse === value ? ' active' : ''}" data-wrong-course="${value}">${label}<span class="chip-count">${count}</span></button>`;
@@ -495,9 +550,7 @@ function renderWrongView() {
     <div class="list-toolbar">
       <div class="chip-row">
         ${chip('all', '全部', allWrong.length)}
-        ${chip('xin', '习思想', allWrong.filter(q => q.course === 'xin').length)}
-        ${chip('gangyao', '纲要', allWrong.filter(q => q.course === 'gangyao').length)}
-        ${state.customQuestions.length ? chip('own', '自建', allWrong.filter(q => q.course === 'own').length) : ''}
+        ${courseOptions.map(c => chip(c.id, c.short, allWrong.filter(q => q.course === c.id).length)).join('')}
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         ${allWrong.length ? `<button type="button" class="link-btn" data-action="clear-wrong">清空错题本</button>` : ''}
@@ -572,6 +625,8 @@ function renderFavView() {
   const root = document.getElementById('view-fav');
   if (!root) return;
   const allFav = state.favIds.slice().reverse().map(id => BY_ID.get(id)).filter(Boolean);
+  const courseOptions = courseList();
+  if (favCourse !== 'all' && !courseOptions.some(c => c.id === favCourse)) favCourse = 'all';
   const list = allFav.filter(q => favCourse === 'all' || q.course === favCourse);
   const chip = (value, label, count) =>
     `<button type="button" class="chip${favCourse === value ? ' active' : ''}" data-fav-course="${value}">${label}<span class="chip-count">${count}</span></button>`;
@@ -586,9 +641,7 @@ function renderFavView() {
     <div class="list-toolbar">
       <div class="chip-row">
         ${chip('all', '全部', allFav.length)}
-        ${chip('xin', '习思想', allFav.filter(q => q.course === 'xin').length)}
-        ${chip('gangyao', '纲要', allFav.filter(q => q.course === 'gangyao').length)}
-        ${state.customQuestions.length ? chip('own', '自建', allFav.filter(q => q.course === 'own').length) : ''}
+        ${courseOptions.map(c => chip(c.id, c.short, allFav.filter(q => q.course === c.id).length)).join('')}
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         ${allFav.length ? `<button type="button" class="link-btn" data-action="clear-fav">清空收藏</button>` : ''}
@@ -662,6 +715,7 @@ function buildBackupPayload() {
     version: 1,
     exportedAt: new Date().toISOString(),
     data: {
+      customCourses: state.customCourses,
       customQuestions: state.customQuestions,
       notes: state.notes,
       progress: state.progress,
@@ -693,11 +747,14 @@ function exportBackup() {
 function normalizeBackupData(parsed) {
   const data = parsed && typeof parsed === 'object' && parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed;
   if (!data || typeof data !== 'object' || Array.isArray(data)) return { error: '备份文件格式不正确' };
-  const keys = ['customQuestions', 'notes', 'progress', 'wrongIds', 'favIds', 'activity', 'setup', 'theme'];
+  const keys = ['customCourses', 'customQuestions', 'notes', 'progress', 'wrongIds', 'favIds', 'activity', 'setup', 'theme'];
   if (!keys.some(k => k in data)) return { error: '没有在文件中识别到备份数据' };
   const present = {};
   keys.forEach(k => { present[k] = k in data; });
 
+  const customCourses = present.customCourses && Array.isArray(data.customCourses) ? data.customCourses.map(normalizeCustomCourse).filter(Boolean) : [];
+  const effectiveCourses = present.customCourses ? customCourses : state.customCourses;
+  ALL_COURSES = buildCourseMap(effectiveCourses);
   const customQuestions = present.customQuestions && Array.isArray(data.customQuestions) ? data.customQuestions.map(normalizeCustomQuestion).filter(Boolean) : [];
   const notes = present.notes && Array.isArray(data.notes) ? data.notes.map(normalizeNote).filter(Boolean) : [];
   const effectiveCustom = present.customQuestions ? customQuestions : state.customQuestions;
@@ -726,8 +783,9 @@ function normalizeBackupData(parsed) {
     delete raw.type;
     raw.types = raw.types.filter(t => ['single', 'multiple', 'judge', 'cloze'].includes(t));
     raw.shuffleOptions = raw.shuffleOptions === true || raw.shuffleOptions === 'true';
-    if (!['all', 'xin', 'gangyao', 'own'].includes(raw.course)) raw.course = 'all';
-    if (raw.course === 'own' && !effectiveCustom.length) raw.course = 'all';
+    const allowedCourses = new Set(['all', 'xin', 'gangyao', 'own'].concat(effectiveCourses.map(c => c.id)));
+    if (!allowedCourses.has(raw.course)) raw.course = 'all';
+    if (raw.course === 'own' && !effectiveCustom.some(q => q.course === 'own')) raw.course = 'all';
     if (!['all', 'unseen', 'wrong', 'fav', 'weak'].includes(raw.range)) raw.range = 'all';
     if (!['random', 'sequential'].includes(raw.order)) raw.order = 'random';
     const validCounts = ['all', 10, 20, 40];
@@ -737,7 +795,8 @@ function normalizeBackupData(parsed) {
   }
   const theme = data.theme === 'dark' || data.theme === 'light' ? data.theme : null;
   const hasLearning = ['progress', 'wrongIds', 'favIds', 'activity'].some(k => present[k]);
-  return { customQuestions, notes, progress, activity, wrongIds, favIds, setup, theme, hasLearning, present };
+  ALL_COURSES = buildCourseMap(state.customCourses);
+  return { customCourses, customQuestions, notes, progress, activity, wrongIds, favIds, setup, theme, hasLearning, present };
 }
 
 function handleBackupFile(file) {
@@ -754,7 +813,7 @@ function handleBackupFile(file) {
     const importQ = result.present.customQuestions ? result.customQuestions.length : state.customQuestions.length;
     const importN = result.present.notes ? result.notes.length : state.notes.length;
     const coverParts = [];
-    if (result.present.customQuestions) coverParts.push('自建题库');
+    if (result.present.customCourses || result.present.customQuestions) coverParts.push('自建题库');
     if (result.present.notes) coverParts.push('笔记');
     if (result.hasLearning) coverParts.push('学习记录');
     showModal({
@@ -763,6 +822,7 @@ function handleBackupFile(file) {
       okText: '覆盖导入',
       danger: true,
       onOk: () => {
+        if (result.present.customCourses) state.customCourses = result.customCourses;
         if (result.present.customQuestions) state.customQuestions = result.customQuestions;
         if (result.present.notes) state.notes = result.notes;
         if (result.present.progress) state.progress = result.progress;
@@ -799,7 +859,7 @@ function subjectClearInfo(subject) {
 
 function confirmClearSubject(subject) {
   const info = subjectClearInfo(subject);
-  const label = subject === 'all' ? '全部' : COURSES[subject].short;
+  const label = subject === 'all' ? '全部' : courseMeta(subject).short;
   if (!info.total) { toast(`${label}还没有可清除的学习数据`); return; }
   const parts = [];
   if (info.seen) parts.push(`已练 ${info.seen} 题`);
@@ -865,7 +925,7 @@ function renderStatsView() {
     const cor = arr.reduce((sum, x) => sum + (x.p.correct || 0), 0);
     return { cid, t, s, m, l, u, acc: att ? Math.round(cor / att * 100) : 0, mPct: t ? m / t * 100 : 0, lPct: t ? l / t * 100 : 0, uPct: t ? u / t * 100 : 0 };
   };
-  const cs = ['xin', 'gangyao'].concat(state.customQuestions.length ? ['own'] : []).map(courseStat);
+  const cs = courseList().filter(c => all.some(x => x.q.course === c.id)).map(c => courseStat(c.id));
 
   const typeOrder = ['single', 'multiple', 'judge', 'cloze'];
   const typeLabels = { single: '单选', multiple: '多选', judge: '判断', cloze: '填空' };
@@ -897,8 +957,7 @@ function renderStatsView() {
     .sort((a, b) => (b.p.wrongCount || 0) - (a.p.wrongCount || 0) || a.p.mastery - b.p.mastery)
     .slice(0, 5);
 
-  const clearSubjects = [['xin', '习思想'], ['gangyao', '纲要']];
-  if (state.customQuestions.length) clearSubjects.push(['own', '自建']);
+  const clearSubjects = courseList().map(c => [c.id, c.short]);
   const allClearInfo = subjectClearInfo('all');
   const clearButtons = clearSubjects.map(([id, label]) => {
     const info = subjectClearInfo(id);
@@ -914,7 +973,7 @@ function renderStatsView() {
     </div>
 
     <div class="stat-grid">
-      <div class="stat-card"><div class="stat-value">${total}</div><div class="stat-label">题库总量</div><div class="stat-note">${state.customQuestions.length ? `含自建 ${state.customQuestions.length} 题` : '两门课全部题型'}</div></div>
+      <div class="stat-card"><div class="stat-value">${total}</div><div class="stat-label">题库总量</div><div class="stat-note">${state.customQuestions.length ? `含自建/上传 ${state.customQuestions.length} 题` : '两门课全部题型'}</div></div>
       <div class="stat-card"><div class="stat-value">${seen}</div><div class="stat-label">已练题数</div><div class="stat-note">覆盖率 ${coverText}</div></div>
       <div class="stat-card"><div class="stat-value">${attempts}</div><div class="stat-label">累计作答</div><div class="stat-note">正确率 ${accuracy}%</div></div>
       <div class="stat-card"><div class="stat-value">${mastered}</div><div class="stat-label">已掌握</div><div class="stat-note">掌握度 ≥ ${MASTERED_LINE}%</div></div>
@@ -928,7 +987,7 @@ function renderStatsView() {
           ${cs.map(c => `
             <div class="course-stat">
               <div class="cs-head">
-                <span style="color:var(--ink);font-weight:700">${escapeHtml(COURSES[c.cid].short)}</span>
+                <span style="color:var(--ink);font-weight:700">${escapeHtml(courseMeta(c.cid).short)}</span>
                 <span>已练 ${c.s}/${c.t} 题 · 正确率 ${c.acc}%</span>
               </div>
               <div class="bar-stack" aria-hidden="true">
@@ -996,7 +1055,7 @@ function renderStatsView() {
     <section class="stats-panel" style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
       <div>
         <h3 style="margin-bottom:4px">数据备份与恢复</h3>
-        <p class="page-sub" style="margin:0">导出的 JSON 文件包含自建题库、笔记、练习记录、错题、收藏和设置；换手机或清除站点数据后可导入恢复。当前自建 ${state.customQuestions.length} 题、笔记 ${state.notes.length} 条。</p>
+        <p class="page-sub" style="margin:0">导出的 JSON 文件包含自建科目、自建/上传题库、笔记、练习记录、错题、收藏和设置；换手机或清除站点数据后可导入恢复。当前自建 ${state.customQuestions.length} 题、笔记 ${state.notes.length} 条。</p>
       </div>
       <div class="backup-actions">
         <button type="button" class="btn btn-primary btn-sm" data-action="export-backup">导出备份</button>
@@ -1326,6 +1385,588 @@ function updateCustomDetect(root) {
   box.innerHTML = `<span class="detect-label">${prefix}</span><strong>${escapeHtml(typeText)}</strong><span class="detect-reason">${escapeHtml(reason)}</span>`;
 }
 
+function makeCustomQuestion(p, course, explanation, id, createdAt) {
+  const meta = courseMeta(course);
+  const q = {
+    id,
+    custom: true,
+    course,
+    type: p.type,
+    section: '自建题库',
+    question: p.question || p.title || '简答挖空',
+    title: p.question || p.title || '简答挖空',
+    courseName: meta.name,
+    courseShort: meta.short,
+    typeName: TYPE_NAMES[p.type],
+    explanation: explanation || p.explanation || '',
+    createdAt: createdAt || Date.now(),
+  };
+  if (p.type === 'cloze') {
+    q.text = p.text;
+    q.blanks = p.blanks;
+    q.fullAnswer = p.fullAnswer;
+    q.prompt = p.prompt || '';
+    q.title = p.title || p.question || '简答挖空';
+  } else {
+    q.options = p.options;
+    q.answer = p.answer;
+  }
+  return q;
+}
+
+const RADICAL_FIX = {
+  '⺟': '母', '⺠': '民', '⻁': '虎', '⻄': '西', '⻅': '见', '⻆': '角', '⻉': '贝',
+  '⻋': '车', '⻓': '长', '⻔': '门', '⻘': '青', '⻛': '风', '⻜': '飞', '⻝': '食',
+  '⻢': '马', '⻤': '鬼', '⻥': '鱼', '⻩': '黄', '⻬': '齐', '⻮': '齿', '⻰': '龙',
+};
+
+function normalizeExtractedText(raw) {
+  return String(raw || '')
+    .replace(/[\u2E80-\u2FDF\uF900-\uFAFF]/g, ch => RADICAL_FIX[ch] || ch.normalize('NFKC'))
+    .replace(/\r\n?/g, '\n')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function detectSectionType(line) {
+  const t = line.replace(/[\s　]/g, '');
+  if (t.length > 40) return null;
+  const prefix = '(?:第?[一二三四五六七八九十]+[、.．]?)?';
+  if (new RegExp('^' + prefix + '(单项?选择|单选|选择题)').test(t)) return 'single';
+  if (new RegExp('^' + prefix + '(多项?选择|多选|多选题)').test(t)) return 'multiple';
+  if (new RegExp('^' + prefix + '(判断|判断题|是非题)').test(t)) return 'judge';
+  if (new RegExp('^' + prefix + '(填空|填空题|简答|简答题|论述|论述题|问答|问答题|材料题)').test(t)) return 'cloze';
+  return null;
+}
+
+function parseQuestionStart(line) {
+  let m = line.match(/^[（(【\[]?\s*(?:第\s*)?(\d{1,4})\s*(?:题)?\s*[.、．:：)）\]】]\s*(.+)$/);
+  if (m && m[2].trim()) return { num: Number(m[1]), rest: m[2].trim() };
+  m = line.match(/^[（(]\s*(\d{1,4})\s*[）)]\s*(.+)$/);
+  if (m && m[2].trim()) return { num: Number(m[1]), rest: m[2].trim() };
+  return null;
+}
+
+function splitInlineOptions(line) {
+  const all = Array.from(line.matchAll(/([A-H])[.、．)）]\s*/g));
+  if (!all.length || all[0].index > 2) return null;
+  const chain = [all[0]];
+  for (let i = 1; i < all.length; i++) {
+    const expected = String.fromCharCode(65 + chain.length);
+    if (all[i][1].toUpperCase() === expected) chain.push(all[i]);
+    else if (chain.length >= 2) break;
+  }
+  if (chain.length < 2) return null;
+  const out = [];
+  for (let i = 0; i < chain.length; i++) {
+    const start = chain[i].index + chain[i][0].length;
+    const end = i + 1 < chain.length ? chain[i + 1].index : line.length;
+    const text = line.slice(start, end).trim();
+    if (text) out.push({ key: chain[i][1].toUpperCase(), text });
+  }
+  return out.length >= 2 ? out : null;
+}
+
+function parseOptionLineForBank(line) {
+  const inline = splitInlineOptions(line);
+  if (inline) return inline;
+  const m = line.match(/^[（(]?([A-Ha-h])[）)]?\s*[.、．:：)）]\s*(.+)$/) || line.match(/^[（(]?([A-Ha-h])[）)]\s*(.+)$/);
+  if (m && m[2].trim()) return [{ key: m[1].toUpperCase(), text: m[2].trim() }];
+  return null;
+}
+
+function acceptOptionsForCur(cur, opts) {
+  if (!opts || !opts.length) return false;
+  const expected = String.fromCharCode(65 + cur.options.length);
+  const first = opts[0].key;
+  if (first === expected) return true;
+  if (!cur.options.length && first === 'A') return true;
+  return false;
+}
+
+function normalizeOptionList(rawOptions) {
+  const opts = [];
+  const used = new Set();
+  (Array.isArray(rawOptions) ? rawOptions : []).forEach((o, i) => {
+    let key = o && o.key ? String(o.key).toUpperCase() : '';
+    let text = o && o.text != null ? String(o.text).trim() : '';
+    if (!text) return;
+    if (!/^[A-H]$/.test(key)) {
+      const m = text.match(/^([A-Ha-h])[.、．:：)）\s]\s*(.+)$/);
+      if (m) { key = m[1].toUpperCase(); text = m[2].trim(); }
+    }
+    if (!/^[A-H]$/.test(key) || used.has(key)) {
+      let idx = 0;
+      while (idx < 26) {
+        const k = String.fromCharCode(65 + idx);
+        if (!used.has(k)) { key = k; break; }
+        idx++;
+      }
+    }
+    used.add(key);
+    opts.push({ key, text });
+  });
+  return opts;
+}
+
+function buildClozeFromQA(prompt, answerRaw) {
+  let answer = String(answerRaw || '').replace(/^(?:参考)?答案\s*[:：]\s*/, '').trim();
+  if (!answer) return null;
+  if (/【[^【】]+】/.test(answer) || /_{2,}/.test(answer)) {
+    const parsed = parseClozeContent(answer, '');
+    if (!parsed.error) {
+      return { type: 'cloze', question: prompt, title: prompt, prompt, text: parsed.text, blanks: parsed.blanks, fullAnswer: parsed.fullAnswer };
+    }
+  }
+  let parts = [];
+  let sep = '；';
+  const lines = answer.split(/\n+/).map(s => s.trim()).filter(Boolean);
+  if (lines.length > 1) {
+    parts = lines;
+  } else if (/[；;]/.test(answer)) {
+    parts = answer.split(/[；;]/).map(s => s.trim()).filter(Boolean);
+  } else if (/[①②③④⑤⑥⑦⑧⑨⑩]/.test(answer)) {
+    parts = answer.split(/(?=[①②③④⑤⑥⑦⑧⑨⑩])/).map(s => s.trim()).filter(Boolean);
+  } else if ((answer.match(/\d{1,2}[.、．]/g) || []).length >= 2) {
+    parts = answer.split(/(?=\d{1,2}[.、．])/).map(s => s.trim()).filter(Boolean);
+  } else if (/[。！？!?]/.test(answer)) {
+    parts = answer.split(/[。！？!?]+/).map(s => s.trim()).filter(Boolean);
+    sep = '。';
+  } else if (/[，,]/.test(answer)) {
+    parts = answer.split(/[，,]/).map(s => s.trim()).filter(Boolean);
+    sep = '，';
+  } else {
+    parts = [answer];
+    sep = '';
+  }
+  parts = parts.map(p => p.replace(/^[（(]?\d+[）).、．]\s*/, '').replace(/^[①②③④⑤⑥⑦⑧⑨⑩]\s*/, '').trim()).filter(Boolean);
+  if (!parts.length) parts = [answer];
+  if (parts.length > 8) {
+    const clauses = answer.split(/[，,；;]/).map(s => s.trim()).filter(Boolean);
+    if (clauses.length >= 2 && clauses.length <= 8) { parts = clauses; sep = '，'; }
+    else { parts = [answer]; sep = ''; }
+  }
+  const blanks = parts.map(p => ({ answers: [p], hint: '' }));
+  const text = parts.length === 1 ? '{{1}}' : parts.map((_, i) => `{{${i + 1}}}`).join(sep);
+  blanks.forEach((b, i) => {
+    const token = `{{${i + 1}}}`;
+    const pos = text.indexOf(token);
+    const before = text.slice(0, pos).replace(/\{\{\d+\}\}/g, '').slice(-6);
+    const after = text.slice(pos + token.length).replace(/\{\{\d+\}\}/g, '').slice(0, 6);
+    b.hint = `${before}____${after}`.trim();
+  });
+  return { type: 'cloze', question: prompt, title: prompt, prompt, text, blanks, fullAnswer: answer };
+}
+
+function smartJoinLines(lines) {
+  let out = '';
+  for (const raw of lines) {
+    const t = String(raw || '').trim();
+    if (!t) continue;
+    if (!out) { out = t; continue; }
+    const a = out[out.length - 1];
+    const b = t[0];
+    if (/[A-Za-z0-9]/.test(a) && /[A-Za-z0-9]/.test(b)) out += ' ' + t;
+    else out += t;
+  }
+  return out;
+}
+
+function finalizeParsedQuestion(cur, answerKey) {
+  let stem = smartJoinLines(cur.stemLines).replace(/[ \t]+/g, ' ').trim();
+  let answerRaw = smartJoinLines(cur.answerLines);
+  let explanation = smartJoinLines(cur.explanationLines);
+  if (!stem) return null;
+  const inlineAns = stem.match(/[（(【\[]\s*(?:参考)?答案\s*[:：]?\s*([^）)】\]]+)\s*[）)】\]]/);
+  if (inlineAns) {
+    if (!answerRaw) answerRaw = inlineAns[1].trim();
+    stem = stem.replace(inlineAns[0], '').trim();
+  }
+  if (!answerRaw && answerKey && answerKey[cur.num]) answerRaw = answerKey[cur.num];
+  const options = normalizeOptionList(cur.options);
+  if (options.length >= 2) {
+    if (isJudgeOptionPair(options)) {
+      let val = null;
+      const letters = parseChoiceLetters(answerRaw);
+      if (letters.length) {
+        const opt = options.find(o => o.key === letters[0]);
+        val = opt ? parseJudgeValue(opt.text) : null;
+      }
+      if (val === null) val = parseJudgeValue(answerRaw);
+      if (val === null) return null;
+      return { type: 'judge', question: stem, options: [{ key: 'A', text: '正确' }, { key: 'B', text: '错误' }], answer: [val ? 'A' : 'B'], explanation };
+    }
+    let letters = parseChoiceLetters(answerRaw);
+    if (!letters.length && answerRaw) {
+      const found = options.filter(o => o.text && answerRaw.includes(o.text)).map(o => o.key);
+      if (found.length) letters = Array.from(new Set(found)).sort();
+    }
+    letters = letters.filter(k => options.some(o => o.key === k));
+    if (!letters.length) return null;
+    const type = letters.length > 1 ? 'multiple' : 'single';
+    return { type, question: stem, options, answer: letters.sort(), explanation };
+  }
+  const judgeVal = parseJudgeValue(answerRaw);
+  if (judgeVal !== null) {
+    return { type: 'judge', question: stem, options: [{ key: 'A', text: '正确' }, { key: 'B', text: '错误' }], answer: [judgeVal ? 'A' : 'B'], explanation };
+  }
+  if (!answerRaw) return null;
+  const cloze = buildClozeFromQA(stem, answerRaw);
+  if (!cloze) return null;
+  cloze.explanation = explanation;
+  return cloze;
+}
+
+function parseAnswerKeyLine(line, map) {
+  let matched = false;
+  const range = line.match(/^\s*(\d{1,4})\s*[-—~至]\s*(\d{1,4})\s*[:：.、]?\s*([A-H]{2,})\s*$/i);
+  if (range) {
+    const from = Number(range[1]);
+    const to = Number(range[2]);
+    const chars = range[3].toUpperCase().split('');
+    if (to - from + 1 === chars.length) {
+      chars.forEach((ch, i) => { map[from + i] = ch; });
+      return true;
+    }
+  }
+  const re = /(?:第\s*)?(\d{1,4})\s*[.、．:：)）]?\s*([A-H]{1,8}|正确|错误|对|错|√|×|✓|✗)/g;
+  let m;
+  while ((m = re.exec(line))) {
+    map[Number(m[1])] = m[2];
+    matched = true;
+  }
+  return matched;
+}
+
+function normalizeImportedJsonItem(item) {
+  if (!item || typeof item !== 'object') return null;
+  const explanation = String(item.explanation || item.analysis || item['解析'] || '').trim();
+  const question = String(item.question || item.stem || item.title || item.q || '').trim();
+  if (item.type === 'cloze' && item.text && Array.isArray(item.blanks)) {
+    const blanks = item.blanks.map(b => ({
+      answers: Array.isArray(b && b.answers) ? b.answers.map(x => String(x || '').trim()).filter(Boolean) : [String((b && (b.answer || b)) || '').trim()].filter(Boolean),
+      hint: String((b && b.hint) || '').trim(),
+    })).filter(b => b.answers.length);
+    if (!question || !blanks.length) return null;
+    const text = String(item.text);
+    const fullAnswer = String(item.fullAnswer || item.answer || '').trim() || text.replace(/\{\{(\d+)\}\}/g, (_, n) => (blanks[Number(n) - 1] ? blanks[Number(n) - 1].answers[0] : ''));
+    return { type: 'cloze', question, title: question, prompt: String(item.prompt || ''), text, blanks, fullAnswer, explanation };
+  }
+  let options = [];
+  const rawOptions = item.options || item.choices;
+  if (Array.isArray(rawOptions)) {
+    rawOptions.forEach((o, i) => {
+      if (typeof o === 'string') {
+        const m = o.match(/^\s*([A-Ha-h])[.、．)）:：\s]\s*(.+)$/);
+        if (m) options.push({ key: m[1].toUpperCase(), text: m[2].trim() });
+        else options.push({ key: String.fromCharCode(65 + i), text: o.trim() });
+      } else if (o && typeof o === 'object') {
+        options.push({ key: String(o.key || o.label || String.fromCharCode(65 + i)).toUpperCase(), text: String(o.text || o.content || o.value || '').trim() });
+      }
+    });
+  }
+  let answerRaw = item.answer != null ? item.answer : (item.correct != null ? item.correct : item.answers);
+  if (Array.isArray(answerRaw)) answerRaw = answerRaw.join('');
+  answerRaw = String(answerRaw == null ? '' : answerRaw).trim();
+  const cur = { num: 0, stemLines: question ? [question] : [], options, answerLines: answerRaw ? [answerRaw] : [], explanationLines: explanation ? [explanation] : [], sectionType: item.type || null };
+  return finalizeParsedQuestion(cur, {});
+}
+
+function tryParseQuestionJson(text) {
+  let data;
+  try { data = JSON.parse(text); } catch (e) { return null; }
+  let arr = null;
+  if (Array.isArray(data)) arr = data;
+  else if (data && Array.isArray(data.questions)) arr = data.questions;
+  else if (data && data.data && Array.isArray(data.data.customQuestions)) arr = data.data.customQuestions;
+  else if (data && Array.isArray(data.customQuestions)) arr = data.customQuestions;
+  if (!arr) return null;
+  return arr.map(normalizeImportedJsonItem).filter(Boolean);
+}
+
+function extractClozeFromNotes(text) {
+  const out = [];
+  const sentences = String(text || '').split(/[\n。！？!?]+/).map(s => s.trim()).filter(Boolean);
+  for (const s of sentences) {
+    if (s.length < 8 || s.length > 140) continue;
+    const m = s.match(/^(.{2,40}?)(是指|指的是|包括|是|标志着|属于|体现了|形成了)(.{2,90})$/);
+    if (!m) continue;
+    const left = (m[1] + m[2]).trim();
+    const right = m[3].trim();
+    if (!right) continue;
+    const title = `${left}……`;
+    out.push({
+      type: 'cloze',
+      question: title,
+      title,
+      prompt: '',
+      text: `${left}{{1}}`,
+      blanks: [{ answers: [right], hint: `${left.slice(-6)}____` }],
+      fullAnswer: s,
+    });
+    if (out.length >= 100) break;
+  }
+  return out;
+}
+
+function parseQuestionBankText(rawText) {
+  const text = normalizeExtractedText(rawText);
+  const warnings = [];
+  if (!text) return { questions: [], warnings: ['文件内容为空'] };
+  const jsonQuestions = tryParseQuestionJson(text);
+  if (jsonQuestions) {
+    if (!jsonQuestions.length) warnings.push('JSON 里没有识别到完整题目');
+    return { questions: jsonQuestions, warnings };
+  }
+  const lines = text.split('\n');
+  const parsed = [];
+  let sectionType = null;
+  let cur = null;
+  let lastNum = 0;
+  const answerKey = {};
+  let inAnswerKey = false;
+  let sectionJustChanged = false;
+  let skipped = 0;
+  let blankBefore = false;
+
+  const nextNonEmpty = startIdx => {
+    for (let k = startIdx; k < lines.length; k++) {
+      const t = lines[k].trim();
+      if (t) return t;
+    }
+    return '';
+  };
+
+  const looksLikeQuestionStart = (idx, rest) => {
+    if (/[？?]|（\s*）|\(\s*\)|____|【[^】]+】/.test(rest)) return true;
+    const next = nextNonEmpty(idx + 1);
+    if (/^[（(]?[A-H][）)]?\s*[.、．:：)）]/.test(next)) return true;
+    return /^(?:【\s*(?:参考)?答案\s*】|(?:参考)?答案|正确答案|答\s*[:：])/i.test(next);
+  };
+
+  const flush = () => {
+    if (!cur) return;
+    const q = finalizeParsedQuestion(cur, answerKey);
+    if (q) parsed.push(q);
+    else skipped += 1;
+    cur = null;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/\s+$/g, '');
+    const trimmed = line.trim();
+    if (!trimmed) { blankBefore = true; continue; }
+    const hadBlank = blankBefore;
+    blankBefore = false;
+
+    const sec = detectSectionType(trimmed);
+    if (sec) {
+      flush();
+      sectionType = sec;
+      sectionJustChanged = true;
+      inAnswerKey = false;
+      continue;
+    }
+    if (/^(?:参考答案|答案及解析|参考答案及解析|答案与解析)[:：]?$/.test(trimmed)) {
+      flush();
+      inAnswerKey = true;
+      continue;
+    }
+    if (inAnswerKey) {
+      if (parseAnswerKeyLine(trimmed, answerKey)) continue;
+    }
+    const ansM = trimmed.match(/^(?:【\s*(?:参考)?答案\s*】\s*[:：]?|(?:参考)?答案\s*[:：]?|正确答案\s*[:：]?|答\s*[:：]|Answer\s*[:：]|Correct\s*Answer\s*[:：])\s*(.*)$/i);
+    if (ansM && cur) {
+      if (ansM[1].trim()) cur.answerLines.push(ansM[1].trim());
+      cur.mode = 'answer';
+      continue;
+    }
+    const expM = trimmed.match(/^(?:【\s*(?:解析|分析|说明)\s*】|(?:解析|分析|说明)|Explanation|Analysis)\s*[:：]\s*(.*)$/i);
+    if (expM && cur) {
+      if (expM[1].trim()) cur.explanationLines.push(expM[1].trim());
+      cur.mode = 'explanation';
+      continue;
+    }
+    if (cur && cur.stemLines.length) {
+      const opts = parseOptionLineForBank(trimmed);
+      if (opts && acceptOptionsForCur(cur, opts)) {
+        cur.options.push(...opts);
+        cur.mode = 'options';
+        continue;
+      }
+    }
+    const choiceLike = sectionType === 'single' || sectionType === 'multiple' || sectionType === 'judge';
+    let qm = parseQuestionStart(trimmed);
+    if (!qm && choiceLike) {
+      const loose = trimmed.match(/^(\d{1,4})[ \t　]+([^\d].*)$/);
+      if (loose && loose[2].trim()) qm = { num: Number(loose[1]), rest: loose[2].trim() };
+    }
+    if (qm) {
+      let accept = !cur || sectionJustChanged;
+      if (!accept && qm.num >= lastNum) {
+        if (choiceLike) {
+          accept = qm.num > lastNum || hadBlank || looksLikeQuestionStart(i, qm.rest);
+        } else {
+          const looksQ = looksLikeQuestionStart(i, qm.rest);
+          const parenPoint = /^[（(]\s*\d+\s*[）)]/.test(trimmed);
+          if (cur.mode === 'answer') {
+            if (parenPoint && !looksQ) accept = false;
+            else if (looksQ) accept = true;
+            else if (qm.num === lastNum + 1 && !cur.answerLines.some(l => /^\d{1,2}[.、．]/.test(l)) && qm.rest.length >= 12) accept = true;
+          } else {
+            accept = qm.num > lastNum || hadBlank || looksQ;
+          }
+        }
+      }
+      if (accept) {
+        flush();
+        cur = { num: qm.num, stemLines: [qm.rest], options: [], answerLines: [], explanationLines: [], mode: 'stem', sectionType };
+        lastNum = qm.num;
+        sectionJustChanged = false;
+        inAnswerKey = false;
+        continue;
+      }
+    }
+    if (cur) {
+      if (cur.mode === 'answer') cur.answerLines.push(trimmed);
+      else if (cur.mode === 'explanation') cur.explanationLines.push(trimmed);
+      else if (cur.options.length && cur.mode === 'options') cur.options[cur.options.length - 1].text = smartJoinLines([cur.options[cur.options.length - 1].text, trimmed]);
+      else cur.stemLines.push(trimmed);
+    }
+  }
+  flush();
+  if (skipped) warnings.push(`有 ${skipped} 道题缺少答案或格式不完整，已跳过`);
+  if (!parsed.length) {
+    const notesQ = extractClozeFromNotes(text);
+    if (notesQ.length) {
+      warnings.push(`未识别到题号格式，已按笔记/知识点自动挖空生成 ${notesQ.length} 张卡片`);
+      return { questions: notesQ, warnings };
+    }
+  }
+  return { questions: parsed, warnings };
+}
+
+async function extractDocxText(arrayBuffer) {
+  const bytes = new Uint8Array(arrayBuffer);
+  const dv = new DataView(arrayBuffer);
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65558); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('DOCX 文件结构损坏');
+  const total = dv.getUint16(eocd + 10, true);
+  let offset = dv.getUint32(eocd + 16, true);
+  let target = null;
+  const decoder = new TextDecoder('utf-8');
+  for (let n = 0; n < total; n++) {
+    if (dv.getUint32(offset, true) !== 0x02014b50) break;
+    const method = dv.getUint16(offset + 10, true);
+    const compSize = dv.getUint32(offset + 20, true);
+    const nameLen = dv.getUint16(offset + 28, true);
+    const extraLen = dv.getUint16(offset + 30, true);
+    const commentLen = dv.getUint16(offset + 32, true);
+    const localOffset = dv.getUint32(offset + 42, true);
+    const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLen));
+    if (name === 'word/document.xml') {
+      const lNameLen = dv.getUint16(localOffset + 26, true);
+      const lExtraLen = dv.getUint16(localOffset + 28, true);
+      const start = localOffset + 30 + lNameLen + lExtraLen;
+      const data = bytes.subarray(start, start + compSize);
+      if (method === 0) target = data;
+      else if (method === 8) {
+        if (typeof DecompressionStream === 'undefined') throw new Error('当前浏览器不支持 DOCX 解压，请升级浏览器或改用 TXT/粘贴文本');
+        const ds = new DecompressionStream('deflate-raw');
+        const stream = new Blob([data]).stream().pipeThrough(ds);
+        target = new Uint8Array(await new Response(stream).arrayBuffer());
+      }
+      break;
+    }
+    offset += 46 + nameLen + extraLen + commentLen;
+  }
+  if (!target) throw new Error('没有在 DOCX 中找到正文内容');
+  const xml = decoder.decode(target);
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  if (!doc.getElementsByTagName('parsererror').length) {
+    const paras = Array.from(doc.getElementsByTagName('w:p')).map(p =>
+      Array.from(p.getElementsByTagName('w:t')).map(t => t.textContent || '').join('')
+    );
+    return paras.join('\n');
+  }
+  return xml.replace(/<\/w:p>/g, '\n').replace(/<w:tab\/>/g, '\t').replace(/<[^>]+>/g, '');
+}
+
+let pdfJsLoading = null;
+async function loadPdfJs() {
+  if (window.pdfjsLib) return window.pdfjsLib;
+  if (pdfJsLoading) return pdfJsLoading;
+  const sources = [
+    ['https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js', 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js'],
+    ['https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.min.js', 'https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.worker.min.js'],
+    ['https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'],
+  ];
+  pdfJsLoading = (async () => {
+    for (const [lib, worker] of sources) {
+      try {
+        await new Promise((resolve, reject) => {
+          const s = document.createElement('script');
+          s.src = lib;
+          s.onload = resolve;
+          s.onerror = reject;
+          document.head.appendChild(s);
+        });
+        if (window.pdfjsLib) {
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc = worker;
+          return window.pdfjsLib;
+        }
+      } catch (e) { /* 尝试下一个 CDN */ }
+    }
+    throw new Error('PDF 解析库加载失败：请检查网络，或把 PDF 另存为 DOCX/TXT，或直接粘贴文字');
+  })();
+  try { return await pdfJsLoading; } finally { pdfJsLoading = null; }
+}
+
+async function extractPdfText(arrayBuffer) {
+  const pdfjs = await loadPdfJs();
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer) }).promise;
+  const pages = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const page = await doc.getPage(i);
+    const content = await page.getTextContent();
+    let line = '';
+    let lastY = null;
+    const lines = [];
+    content.items.forEach(it => {
+      if (!it.str) return;
+      const y = it.transform ? it.transform[5] : null;
+      if (lastY !== null && y !== null && Math.abs(y - lastY) > 4 && line.trim()) {
+        lines.push(line.trim());
+        line = '';
+      }
+      line += it.str;
+      if (it.hasEOL) {
+        if (line.trim()) lines.push(line.trim());
+        line = '';
+      }
+      lastY = y;
+    });
+    if (line.trim()) lines.push(line.trim());
+    pages.push(lines.join('\n'));
+  }
+  return pages.join('\n');
+}
+
+async function extractTextFromFile(file) {
+  const name = file.name || '';
+  if (/\.json$/i.test(name) || file.type === 'application/json') return file.text();
+  if (/\.(txt|md|markdown|csv)$/i.test(name) || /^text\//.test(file.type)) return file.text();
+  if (/\.docx$/i.test(name)) return extractDocxText(await file.arrayBuffer());
+  if (/\.pdf$/i.test(name) || file.type === 'application/pdf') return extractPdfText(await file.arrayBuffer());
+  if (/\.doc$/i.test(name)) throw new Error('旧版 .doc 暂不支持，请另存为 .docx 或复制文字粘贴');
+  throw new Error('暂不支持该格式，请上传 PDF / DOCX / TXT / MD / JSON，或直接粘贴文字');
+}
+
 function customQuestionFormValues(q) {
   if (!q) return { question: '', options: '', answer: '', explanation: '' };
   if (q.type === 'cloze') {
@@ -1354,9 +1995,9 @@ function customQuestionCard(q) {
   return `
     <article class="question-item">
       <div class="qi-head">
-        <span class="badge badge-course ${q.course}">${escapeHtml(q.courseShort)}</span>
+        <span class="badge badge-course ${courseTone(q.course)}">${escapeHtml(q.courseShort)}</span>
         <span class="badge badge-type type-${q.type}">${escapeHtml(q.typeName)}</span>
-        <span class="badge badge-soft">自建</span>
+        <span class="badge badge-soft">${q.imported ? '上传' : '自建'}</span>
         ${q.type === 'cloze' ? `<span class="badge badge-soft">${q.blanks.length} 空</span>` : ''}
         <span class="qi-spacer"></span>
         <span class="badge badge-soft">${formatTime(q.createdAt)}</span>
@@ -1374,15 +2015,187 @@ function customQuestionCard(q) {
     </article>`;
 }
 
+function uploadPreviewCounts(questions) {
+  const c = { single: 0, multiple: 0, judge: 0, cloze: 0 };
+  questions.forEach(q => { if (c[q.type] != null) c[q.type] += 1; });
+  return c;
+}
+
+function questionFingerprint(p) {
+  if (p.type === 'cloze') {
+    return 'cloze|' + p.question + '|' + p.text + '|' + (p.blanks || []).map(b => b.answers.join('/')).join('|');
+  }
+  return p.type + '|' + p.question + '|' + (p.options || []).map(o => o.key + ':' + o.text).join('|') + '|' + (p.answer || []).join('');
+}
+
+function dedupeParsedQuestions(questions) {
+  const seen = new Set();
+  const out = [];
+  questions.forEach(q => {
+    const k = questionFingerprint(q);
+    if (!seen.has(k)) { seen.add(k); out.push(q); }
+  });
+  return out;
+}
+
+function countDuplicateQuestions(questions) {
+  const seen = new Set();
+  let dup = 0;
+  questions.forEach(q => {
+    const k = questionFingerprint(q);
+    if (seen.has(k)) dup += 1;
+    else seen.add(k);
+  });
+  return dup;
+}
+
+function refreshUploadPreviewQuestions() {
+  if (!uploadPreview || !Array.isArray(uploadPreview.rawQuestions)) return;
+  const raw = uploadPreview.rawQuestions;
+  const dup = countDuplicateQuestions(raw);
+  const warnings = (uploadPreview.rawWarnings || []).slice();
+  let questions = raw;
+  if (uploadPreview.dedupe && dup > 0) {
+    questions = dedupeParsedQuestions(raw);
+    warnings.push(`已自动去掉 ${dup} 条完全重复的题（相同题干、选项和答案）`);
+  } else if (dup > 0) {
+    warnings.push(`检测到 ${dup} 条完全重复的题，已全部保留；可勾选「自动去掉完全重复的题」`);
+  }
+  uploadPreview.duplicateCount = dup;
+  uploadPreview.questions = questions;
+  uploadPreview.warnings = warnings;
+}
+
+function uploadPreviewHtml() {
+  if (uploadBusy) return '<div class="upload-preview"><div class="upload-preview-head"><strong>正在解析文件，请稍候…</strong><span>PDF 首次解析需要联网加载解析库</span></div></div>';
+  if (!uploadPreview) return '';
+  const qs = uploadPreview.questions || [];
+  const counts = uploadPreviewCounts(qs);
+  const sample = qs.slice(0, 6);
+  const typeLine = `单选 ${counts.single} · 多选 ${counts.multiple} · 判断 ${counts.judge} · 填空 ${counts.cloze}`;
+  const warnings = uploadPreview.warnings || [];
+  return `
+    <div class="upload-preview">
+      <div class="upload-preview-head">
+        <strong>解析结果：共 ${qs.length} 题</strong>
+        <span>${qs.length ? typeLine : '没有识别到题目'}</span>
+      </div>
+      ${warnings.length ? `<div class="upload-warnings">${warnings.map(w => `<div>· ${escapeHtml(w)}</div>`).join('')}</div>` : ''}
+      ${qs.length ? `
+        <div class="upload-samples">
+          ${sample.map((p, i) => {
+            const answer = p.type === 'cloze'
+              ? p.blanks.map((b, bi) => `第${bi + 1}空：${b.answers[0]}`).join('；')
+              : p.answer.join('、');
+            const text = p.type === 'cloze'
+              ? p.text.replace(/\{\{\d+\}\}/g, '（ ）')
+              : p.question + (p.options ? '  ' + p.options.map(o => `${o.key}.${o.text}`).join(' ') : '');
+            return `<div class="upload-sample"><span class="badge badge-type type-${p.type}">${TYPE_NAMES[p.type]}</span><div><div class="upload-sample-q">${escapeHtml(text.slice(0, 90))}${text.length > 90 ? '…' : ''}</div><div class="upload-sample-a">答案：${escapeHtml(String(answer).slice(0, 70))}${String(answer).length > 70 ? '…' : ''}</div></div></div>`;
+          }).join('')}
+          ${qs.length > sample.length ? `<div class="upload-more">仅预览前 ${sample.length} 题，保存后共 ${qs.length} 题。</div>` : ''}
+        </div>
+        <div class="form-actions" style="margin-top:12px">
+          <button type="button" class="btn btn-primary" data-action="save-upload">保存为科目并开始刷题</button>
+          <button type="button" class="btn btn-ghost" data-action="cancel-upload">取消</button>
+        </div>
+      ` : `
+        <div class="upload-empty-tip">没有识别到完整题目。请确认文件里有带题号的题目（如「1. 题干」「A. 选项」「答案：A」），或包含「X是……」这类知识点句子；扫描版 PDF 需要先转成文字。</div>
+      `}
+    </div>`;
+}
+
+function renderCustomSubjectsSection() {
+  if (!state.customCourses.length) return '';
+  return `
+    <section class="panel" style="margin-top:14px">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">我的科目 <span class="panel-count">${state.customCourses.length}</span></h2>
+          <p class="panel-sub">上传生成的科目会像习思想、纲要一样出现在刷题、错题本、背诵和统计里。</p>
+        </div>
+      </div>
+      <div class="subject-list">
+        ${state.customCourses.map(c => {
+          const count = state.customQuestions.filter(q => q.course === c.id).length;
+          return `
+            <div class="subject-item">
+              <div class="subject-main">
+                <span class="badge badge-course own">${escapeHtml(c.short)}</span>
+                <strong>${escapeHtml(c.name)}</strong>
+                <span class="subject-count">${count} 题</span>
+              </div>
+              <div class="subject-actions">
+                <button type="button" class="btn btn-primary btn-sm" data-action="practice-subject" data-id="${c.id}" ${count ? '' : 'disabled'}>刷题</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="delete-subject" data-id="${c.id}">删除科目</button>
+              </div>
+            </div>`;
+        }).join('')}
+      </div>
+    </section>`;
+}
+
 function renderCustomQuestionsSection() {
   const editing = editingQuestionId ? state.customQuestions.find(q => q.id === editingQuestionId) : null;
   const val = customQuestionFormValues(editing);
-  const list = state.customQuestions.slice().sort((a, b) => b.createdAt - a.createdAt);
+  const allCustom = state.customQuestions.slice().sort((a, b) => b.createdAt - a.createdAt);
+  const list = customListExpanded ? allCustom : allCustom.slice(0, 20);
+  const courseChoices = [['own', '我的题库']].concat(courseList().map(c => [c.id, c.short]));
+  if (!courseChoices.some(([v]) => v === customCourse)) customCourse = 'own';
   return `
-    <section class="panel" id="customQuestionPanel">
+    <section class="panel" id="uploadBankPanel">
       <div class="panel-head">
         <div>
-          <h2 class="panel-title">${editing ? '编辑题目' : '添加题目'}</h2>
+          <h2 class="panel-title">上传文件生成科目</h2>
+          <p class="panel-sub">上传 PDF / DOCX / TXT / MD / JSON，或直接粘贴文字；系统会自动提取题目并识别题型，生成一个独立科目（像习思想、纲要一样），保存后直接开始刷题。</p>
+        </div>
+      </div>
+      <form id="uploadBankForm" class="form-grid" autocomplete="off">
+        <div class="form-row">
+          <div class="form-label">选择文件<small>PDF / DOCX / TXT / MD / JSON</small></div>
+          <div>
+            <input id="uploadFile" class="form-control" type="file" accept=".pdf,.docx,.txt,.md,.markdown,.json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,application/json">
+            <div class="form-hint">选择题会按「题号 + 选项 + 答案」识别；简答题/知识点会自动生成挖空。扫描版 PDF 无法直接取字，请先转成文字或直接粘贴。</div>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-label">科目名称<small>会自动创建这个分类</small></div>
+          <div>
+            <input id="uploadCourseName" class="form-control" type="text" maxlength="30" placeholder="例如：马克思主义基本原理" value="${escapeHtml(uploadPreview ? uploadPreview.defaultName : '')}">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-label">科目简称<small>可选</small></div>
+          <div>
+            <input id="uploadCourseShort" class="form-control" type="text" maxlength="6" placeholder="例如：马原（不填会自动取前 4 个字）" value="${escapeHtml(uploadPreview ? uploadPreview.defaultShort : '')}">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-label">或粘贴文字<small>没文件时用</small></div>
+          <div>
+            <textarea id="uploadPasteText" class="form-control" rows="3" placeholder="把题库或笔记文字直接粘到这里，例如：&#10;1. 中国式现代化的本质要求是（ ）&#10;A. ...&#10;答案：A"></textarea>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-label">重复题处理</div>
+          <div>
+            <label class="check-line"><input type="checkbox" id="uploadDedupe" ${uploadPreview && uploadPreview.dedupe ? 'checked' : ''}> 自动去掉完全重复的题（相同题干、选项和答案）</label>
+            <div class="form-hint">不勾选会保留文件里的全部题目；检测到重复时会在预览里提示数量。</div>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary" ${uploadBusy ? 'disabled' : ''}>${uploadBusy ? '正在解析…' : '解析并预览'}</button>
+          ${uploadPreview ? '<button type="button" class="btn btn-ghost" data-action="cancel-upload">清除预览</button>' : ''}
+        </div>
+      </form>
+      ${uploadPreviewHtml()}
+    </section>
+
+    ${renderCustomSubjectsSection()}
+
+    <section class="panel" id="customQuestionPanel" style="margin-top:14px">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">${editing ? '编辑题目' : '手动添加题目'}</h2>
           <p class="panel-sub">支持单选、多选、判断、填空（简答挖空）；系统会自动识别题型，保存后就能在刷题里抽到。</p>
         </div>
         ${editing ? '<button class="link-btn" type="button" data-action="cancel-question-edit">取消编辑</button>' : ''}
@@ -1391,7 +2204,7 @@ function renderCustomQuestionsSection() {
         <div class="form-row">
           <div class="form-label">所属题库</div>
           <div class="chip-row">
-            ${[['own', '我的题库'], ['xin', '习思想'], ['gangyao', '纲要']].map(([v, l]) => `<button type="button" class="chip${customCourse === v ? ' active' : ''}" data-cq-course="${v}">${l}</button>`).join('')}
+            ${courseChoices.map(([v, l]) => `<button type="button" class="chip${customCourse === v ? ' active' : ''}" data-cq-course="${v}">${l}</button>`).join('')}
           </div>
         </div>
         <div class="form-row">
@@ -1442,15 +2255,16 @@ function renderCustomQuestionsSection() {
     <section class="panel" style="margin-top:14px">
       <div class="panel-head">
         <div>
-          <h2 class="panel-title">我添加的题目 <span class="panel-count">${list.length}</span></h2>
-          <p class="panel-sub">自建题目会一起进入随机抽题、错题本、收藏夹和统计。</p>
+          <h2 class="panel-title">我添加/上传的题目 <span class="panel-count">${allCustom.length}</span></h2>
+          <p class="panel-sub">自建和上传的题目会一起进入随机抽题、错题本、收藏夹和统计。</p>
         </div>
       </div>
       ${list.length ? `<div class="question-list">${list.map(customQuestionCard).join('')}</div>` : `
         <div class="empty-state" style="padding:30px 18px">
           <h3 style="font-size:15px">还没有自建题目</h3>
-          <p style="margin-bottom:0">在上面的表单里填一道题试试：选择题填选项和答案字母，判断题直接填「正确 / 错误」，填空题用【】标出关键词。</p>
+          <p style="margin-bottom:0">在上面的表单里填一道题试试，或者直接上传文件生成一个完整科目。</p>
         </div>`}
+      ${allCustom.length > 20 ? `<div class="list-more"><button type="button" class="btn btn-ghost btn-sm" data-action="toggle-custom-list">${customListExpanded ? '收起，只显示最近 20 题' : `显示全部 ${allCustom.length} 题`}</button></div>` : ''}
     </section>`;
 }
 
@@ -1531,7 +2345,7 @@ function renderCustomView() {
     <div class="page-head">
       <div>
         <h1 class="page-title">自建题库与笔记</h1>
-        <p class="page-sub">自己加题、写笔记：题目会自动识别成准确的题型（单选 / 多选 / 判断 / 填空），保存后可直接参与随机刷题、错题本和统计。</p>
+        <p class="page-sub">上传文件自动提取题目并生成独立科目，也可以手动加题、写笔记；题型自动识别为单选 / 多选 / 判断 / 填空，保存后可参与随机刷题、错题本和统计。</p>
       </div>
       <div class="custom-switch">
         <button type="button" class="chip${customTab === 'questions' ? ' active' : ''}" data-custom-tab="questions">自建题库<span class="chip-count">${qCount}</span></button>
@@ -1653,6 +2467,76 @@ function saveNoteForm(root) {
   renderAll();
 }
 
+function uniqueCourseName(base) {
+  const used = new Set(state.customCourses.map(c => c.name));
+  let name = base;
+  let n = 2;
+  while (used.has(name)) {
+    name = `${base}（${n}）`;
+    n++;
+  }
+  return name;
+}
+
+function saveUploadedSubject(root) {
+  if (!uploadPreview || !uploadPreview.questions.length) { toast('请先解析出题目'); return; }
+  const nameInput = root.querySelector('#uploadCourseName');
+  const shortInput = root.querySelector('#uploadCourseShort');
+  const rawName = ((nameInput && nameInput.value.trim()) || uploadPreview.defaultName || '我的新科目').slice(0, 30);
+  const name = uniqueCourseName(rawName);
+  let short = (shortInput && shortInput.value.trim()) || uploadPreview.defaultShort || '';
+  if (!short) short = name.replace(/[（(].*?[）)]/g, '').slice(0, 4) || '自建';
+  short = short.slice(0, 6);
+  const id = 'cc-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  const now = Date.now();
+  state.customCourses.push({ id, name, short, createdAt: now });
+  syncCourseMap();
+  uploadPreview.questions.forEach((p, i) => {
+    const q = makeCustomQuestion(p, id, p.explanation || '', `up-${id}-${i + 1}`, now + i);
+    q.imported = true;
+    state.customQuestions.push(q);
+  });
+  const count = uploadPreview.questions.length;
+  uploadPreview = null;
+  editingQuestionId = null;
+  customListExpanded = false;
+  refreshQuestionIndex();
+  const cfg = { ...DEFAULT_SETUP, course: id, types: [], range: 'all', count: 20, order: 'random', shuffleOptions: !!state.setup.shuffleOptions };
+  state.setup = { ...cfg };
+  saveState();
+  renderAll();
+  toast(`已生成科目「${short}」：共 ${count} 题`);
+  startQuiz(cfg);
+}
+
+function deleteCustomCourse(id) {
+  const course = state.customCourses.find(c => c.id === id);
+  if (!course) return;
+  const ids = new Set(state.customQuestions.filter(q => q.course === id).map(q => q.id));
+  state.customCourses = state.customCourses.filter(c => c.id !== id);
+  state.customQuestions = state.customQuestions.filter(q => q.course !== id);
+  ids.forEach(qid => { delete state.progress[qid]; });
+  state.wrongIds = state.wrongIds.filter(x => !ids.has(x));
+  state.favIds = state.favIds.filter(x => !ids.has(x));
+  if (state.session && state.session.ids.some(x => ids.has(x))) { state.session = null; state.draft = null; }
+  if (state.setup.course === id) state.setup.course = 'all';
+  if (customCourse === id) customCourse = 'own';
+  if (reciteCourse === id) reciteCourse = 'all';
+  if (wrongCourse === id) wrongCourse = 'all';
+  if (favCourse === id) favCourse = 'all';
+  saveState();
+  refreshQuestionIndex();
+  renderAll();
+  toast(`已删除科目「${course.short}」`);
+}
+
+function practiceSubject(id) {
+  const cfg = { ...DEFAULT_SETUP, course: id, types: [], range: 'all', count: 20, order: 'random', shuffleOptions: !!state.setup.shuffleOptions };
+  state.setup = { ...cfg };
+  saveState();
+  startQuiz(cfg);
+}
+
 function bindCustomEvents(root) {
   root.onclick = e => {
     const tabBtn = e.target.closest('[data-custom-tab]');
@@ -1686,6 +2570,37 @@ function bindCustomEvents(root) {
     if (!actionBtn) return;
     const action = actionBtn.dataset.action;
     const id = actionBtn.dataset.id;
+    if (action === 'toggle-custom-list') {
+      customListExpanded = !customListExpanded;
+      renderCustomView();
+      return;
+    }
+    if (action === 'save-upload') {
+      saveUploadedSubject(root);
+      return;
+    }
+    if (action === 'cancel-upload') {
+      uploadPreview = null;
+      renderCustomView();
+      return;
+    }
+    if (action === 'practice-subject') {
+      practiceSubject(id);
+      return;
+    }
+    if (action === 'delete-subject') {
+      const course = state.customCourses.find(x => x.id === id);
+      if (!course) return;
+      const count = state.customQuestions.filter(q => q.course === id).length;
+      showModal({
+        title: `删除科目「${course.name}」？`,
+        body: `会删除该科目下的 ${count} 道题，以及它们的练习记录、错题和收藏，此操作不可撤销。`,
+        okText: '删除科目',
+        danger: true,
+        onOk: () => deleteCustomCourse(id),
+      });
+      return;
+    }
     if (action === 'reset-question-form' || action === 'cancel-question-edit') {
       editingQuestionId = null;
       customCourse = 'own';
@@ -1771,6 +2686,70 @@ function bindCustomEvents(root) {
   const nForm = root.querySelector('#noteForm');
   if (nForm) {
     nForm.addEventListener('submit', e => { e.preventDefault(); saveNoteForm(root); });
+  }
+  const uploadForm = root.querySelector('#uploadBankForm');
+  if (uploadForm) {
+    const fileInput = uploadForm.querySelector('#uploadFile');
+    if (fileInput) {
+      fileInput.addEventListener('change', () => {
+        const f = fileInput.files && fileInput.files[0];
+        if (!f) return;
+        const nameEl = uploadForm.querySelector('#uploadCourseName');
+        if (nameEl && !nameEl.value.trim()) nameEl.value = f.name.replace(/\.[^.]+$/, '').slice(0, 30);
+      });
+    }
+    uploadForm.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (uploadBusy) return;
+      const file = fileInput && fileInput.files && fileInput.files[0];
+      const pasteEl = uploadForm.querySelector('#uploadPasteText');
+      const paste = pasteEl ? pasteEl.value.trim() : '';
+      if (!file && !paste) { toast('请先选择文件，或粘贴文字'); return; }
+      const nameEl = uploadForm.querySelector('#uploadCourseName');
+      const shortEl = uploadForm.querySelector('#uploadCourseShort');
+      const dedupeEl = uploadForm.querySelector('#uploadDedupe');
+      const dedupe = !!(dedupeEl && dedupeEl.checked);
+      const defaultName = ((nameEl && nameEl.value.trim()) || (file ? file.name.replace(/\.[^.]+$/, '') : '我的新科目')).slice(0, 30);
+      const defaultShort = shortEl ? shortEl.value.trim() : '';
+      uploadBusy = true;
+      uploadPreview = { defaultName, defaultShort, dedupe, questions: [], warnings: [], fileName: file ? file.name : '粘贴文本' };
+      renderCustomView();
+      try {
+        let text = '';
+        if (file) text = await extractTextFromFile(file);
+        else text = paste;
+        if (!text || !text.trim()) throw new Error('没有读取到文字：扫描版 PDF 需要先转成文字，或直接粘贴文本');
+        const parsed = parseQuestionBankText(text);
+        uploadPreview = {
+          defaultName, defaultShort, dedupe,
+          rawQuestions: parsed.questions,
+          rawWarnings: parsed.warnings,
+          questions: parsed.questions,
+          warnings: parsed.warnings,
+          fileName: file ? file.name : '粘贴文本',
+        };
+        refreshUploadPreviewQuestions();
+      } catch (err) {
+        uploadPreview = null;
+        toast((err && err.message) || '解析失败，请检查文件内容');
+      } finally {
+        uploadBusy = false;
+        renderCustomView();
+      }
+    });
+    const dedupeInput = uploadForm.querySelector('#uploadDedupe');
+    if (dedupeInput) {
+      dedupeInput.addEventListener('change', () => {
+        if (!uploadPreview || !uploadPreview.rawQuestions) return;
+        const nameEl = uploadForm.querySelector('#uploadCourseName');
+        const shortEl = uploadForm.querySelector('#uploadCourseShort');
+        if (nameEl) uploadPreview.defaultName = nameEl.value.trim() || uploadPreview.defaultName;
+        if (shortEl) uploadPreview.defaultShort = shortEl.value.trim();
+        uploadPreview.dedupe = dedupeInput.checked;
+        refreshUploadPreviewQuestions();
+        renderCustomView();
+      });
+    }
   }
 }
 

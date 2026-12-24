@@ -99,21 +99,18 @@ function renderSetupView() {
   const available = getFilteredPool({ ...cfg, count: 'all' }).length;
   const take = cfg.count === 'all' ? available : Math.min(available, Number(cfg.count));
   const today = state.activity[todayKey()] || { total: 0, correct: 0 };
-  const customCount = state.customQuestions.length;
-  const previewCourses = ['xin', 'gangyao'].concat(customCount ? ['own'] : []);
-  const courseStats = previewCourses.map(cid => {
-    const total = QUESTIONS.filter(q => q.course === cid).length;
-    const seen = QUESTIONS.filter(q => q.course === cid && getProgress(q.id).seen > 0).length;
-    return { cid, total, seen, pct: total ? Math.round(seen / total * 100) : 0 };
+  const courseOptions = courseList();
+  const activeCourses = courseOptions.filter(c => QUESTIONS.some(q => q.course === c.id));
+  const courseStats = activeCourses.map(c => {
+    const total = QUESTIONS.filter(q => q.course === c.id).length;
+    const seen = QUESTIONS.filter(q => q.course === c.id && getProgress(q.id).seen > 0).length;
+    return { cid: c.id, total, seen, pct: total ? Math.round(seen / total * 100) : 0 };
   });
 
   const chip = (filter, value, label, count, active) =>
     `<button type="button" class="chip${active ? ' active' : ''}" data-filter="${filter}" data-value="${value}">${escapeHtml(label)}${count != null ? `<span class="chip-count">${count}</span>` : ''}</button>`;
 
-  const courses = [
-    ['all', '全部'], ['xin', '习思想'], ['gangyao', '纲要'],
-  ];
-  if (customCount) courses.push(['own', '自建']);
+  const courses = [['all', '全部']].concat(courseOptions.map(c => [c.id, c.short]));
   const types = [['single', '单选'], ['multiple', '多选'], ['judge', '判断'], ['cloze', '填空']];
   const selectedTypes = getConfigTypes(cfg);
   const ranges = [
@@ -136,7 +133,7 @@ function renderSetupView() {
       <div class="hero-copy">
         <span class="eyebrow">2026 秋季期末 · 刷题助手</span>
         <h1>把重点，刷成<span class="accent">肌肉记忆</span>。</h1>
-        <p class="hero-desc">习思想 + 纲要${customCount ? ` + 自建题库（${customCount} 题）` : ''}，共 ${QUESTIONS.length} 道题。选择题随机抽题，简答与论述直接挖空；答错自动进错题本，答对自动订正出列。</p>
+        <p class="hero-desc">${activeCourses.map(c => escapeHtml(c.short)).join(' + ')}，共 ${QUESTIONS.length} 道题。选择题随机抽题，简答与论述直接挖空；答错自动进错题本，答对自动订正出列。</p>
         <div class="hero-actions">
           <button class="btn btn-primary" type="button" data-action="quick-start">随机抽 20 题</button>
           <button class="btn btn-ghost" type="button" data-action="quick-cloze">只刷简答挖空</button>
@@ -148,11 +145,11 @@ function renderSetupView() {
           <span>今日已练 ${today.total} 题${today.total ? ` · 正确率 ${Math.round(today.correct / today.total * 100)}%` : ''}</span>
         </div>
         ${courseStats.map(cs => `
-          <div class="bank-row ${cs.cid}">
-            <div class="bank-icon ${cs.cid}">${cs.cid === 'xin' ? '习' : cs.cid === 'gangyao' ? '纲' : '自'}</div>
+          <div class="bank-row ${courseTone(cs.cid)}">
+            <div class="bank-icon ${courseTone(cs.cid)}">${cs.cid === 'xin' ? '习' : cs.cid === 'gangyao' ? '纲' : escapeHtml(courseMeta(cs.cid).short.slice(0, 1) || '自')}</div>
             <div class="bank-info">
               <div class="bank-name">
-                <span>${escapeHtml(COURSES[cs.cid].name)}</span>
+                <span>${escapeHtml(courseMeta(cs.cid).name)}</span>
                 <em>${cs.seen}/${cs.total} 题</em>
               </div>
               <div class="mini-progress"><span style="width:${cs.pct}%"></span></div>
@@ -423,7 +420,7 @@ function renderQuizCard(q) {
         <div class="quiz-top">
           <div class="quiz-meta">
             <span class="quiz-index">第 ${s.index + 1} / ${total} 题</span>
-            <span class="badge badge-course ${q.course}">${q.courseShort}</span>
+            <span class="badge badge-course ${courseTone(q.course)}">${q.courseShort}</span>
             <span class="badge badge-type type-${q.type}">${typeBadgeLabel(q)}</span>
             <span class="badge badge-soft">${p.seen ? `掌握度 ${Math.round(p.mastery)}%` : '未练习'}</span>
           </div>

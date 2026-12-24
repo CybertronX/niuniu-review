@@ -574,6 +574,27 @@ textarea.form-control { resize: vertical; min-height: 76px; }
 .note-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .backup-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .install-btn { padding: 6px 12px; font-size: 12.5px; white-space: nowrap; }
+.upload-preview { margin-top: 14px; border: 1px solid var(--line); background: var(--panel-2); border-radius: 12px; padding: 13px 14px; min-width: 0; }
+.upload-preview-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.upload-preview-head strong { font-size: 14px; color: var(--ink); }
+.upload-preview-head span { font-size: 12.5px; color: var(--muted); }
+.upload-warnings { font-size: 12.5px; color: var(--warn); background: var(--warn-soft); border: 1px solid var(--warn-line); border-radius: 9px; padding: 7px 10px; line-height: 1.7; margin-bottom: 10px; overflow-wrap: anywhere; }
+.upload-samples { display: flex; flex-direction: column; gap: 9px; }
+.upload-sample { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: 9px; background: var(--panel); border: 1px solid var(--line); min-width: 0; }
+.upload-sample > div { min-width: 0; flex: 1; }
+.upload-sample-q { font-size: 13px; color: var(--ink); line-height: 1.6; overflow-wrap: anywhere; }
+.upload-sample-a { font-size: 12px; color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; margin-top: 2px; }
+.upload-more { font-size: 12px; color: var(--muted); text-align: center; padding-top: 2px; }
+.upload-empty-tip { font-size: 12.5px; color: var(--ink-2); line-height: 1.7; overflow-wrap: anywhere; }
+.subject-list { display: flex; flex-direction: column; gap: 9px; }
+.subject-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; border: 1px solid var(--line); background: var(--panel-2); border-radius: 11px; padding: 10px 12px; }
+.subject-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.subject-main strong { font-size: 14px; overflow-wrap: anywhere; }
+.subject-count { font-size: 12px; color: var(--muted); }
+.subject-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+.list-more { display: flex; justify-content: center; padding-top: 12px; }
+.check-line { display: inline-flex; align-items: center; gap: 7px; font-size: 13.5px; color: var(--ink); cursor: pointer; line-height: 1.6; }
+.check-line input { width: 16px; height: 16px; accent-color: var(--brand); flex: 0 0 auto; }
 
 /* ============ Toast / Modal ============ */
 .toast {
