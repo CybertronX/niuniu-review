@@ -183,7 +183,7 @@ function loadState() {
   const validTypes = ['single', 'multiple', 'judge', 'cloze'];
   s.setup.types = s.setup.types.filter(t => validTypes.includes(t));
   s.setup.shuffleOptions = s.setup.shuffleOptions === true || s.setup.shuffleOptions === 'true';
-  if (!['quiz', 'recite', 'wrong', 'fav', 'stats', 'custom'].includes(s.tab)) s.tab = 'quiz';
+  if (!['quiz', 'recite', 'search', 'wrong', 'fav', 'stats', 'custom'].includes(s.tab)) s.tab = 'quiz';
   if (s.session) {
     s.session.ids = s.session.ids.filter(id => validIds.has(id));
     if (!s.session.ids.length) s.session = null;
@@ -282,13 +282,30 @@ function closeModal() {
   if (modal) modal.hidden = true;
   modalAction = null;
 }
-function showModal({ title, body, okText = '确定', cancelText = '取消', danger = true, onOk }) {
+function showModal({ title, body, okText = '确定', cancelText = '取消', altText = '', altDanger = false, danger = true, onOk, onAlt }) {
   const modal = document.getElementById('modal');
   if (!modal) return;
   document.getElementById('modalTitle').textContent = title || '确认操作';
   document.getElementById('modalBody').textContent = body || '';
   const ok = document.getElementById('modalOk');
   const cancel = document.getElementById('modalCancel');
+  const actions = ok.parentElement;
+  let alt = document.getElementById('modalAlt');
+  if (!alt) {
+    alt = document.createElement('button');
+    alt.id = 'modalAlt';
+    alt.type = 'button';
+    actions.insertBefore(alt, cancel);
+  }
+  if (altText) {
+    alt.textContent = altText;
+    alt.className = 'btn btn-ghost' + (altDanger ? ' alt-danger' : '');
+    alt.hidden = false;
+    alt.onclick = () => { const fn = onAlt; closeModal(); if (fn) fn(); };
+  } else {
+    alt.hidden = true;
+    alt.onclick = null;
+  }
   ok.textContent = okText;
   ok.className = 'btn ' + (danger ? 'btn-danger' : 'btn-primary');
   cancel.textContent = cancelText;
@@ -348,7 +365,7 @@ function renderAll() {
     t.classList.toggle('active', on);
     t.setAttribute('aria-current', on ? 'page' : 'false');
   });
-  ['quiz', 'recite', 'wrong', 'fav', 'custom', 'stats'].forEach(tab => {
+  ['quiz', 'recite', 'search', 'wrong', 'fav', 'custom', 'stats'].forEach(tab => {
     const el = document.getElementById('view-' + tab);
     if (el) el.hidden = tab !== state.tab;
   });
@@ -356,6 +373,7 @@ function renderAll() {
   updateTodayPill();
   renderQuizView();
   renderReciteView();
+  renderSearchView();
   renderWrongView();
   renderFavView();
   renderCustomView();
@@ -799,6 +817,66 @@ function normalizeBackupData(parsed) {
   return { customCourses, customQuestions, notes, progress, activity, wrongIds, favIds, setup, theme, hasLearning, present };
 }
 
+function mergeBackupData(result) {
+  if (result.present.customCourses && result.customCourses.length) {
+    const ids = new Set(state.customCourses.map(c => c.id));
+    result.customCourses.forEach(c => { if (!ids.has(c.id)) { state.customCourses.push(c); ids.add(c.id); } });
+  }
+  if (result.present.customQuestions && result.customQuestions.length) {
+    const ids = new Set(state.customQuestions.map(q => q.id));
+    result.customQuestions.forEach(q => { if (!ids.has(q.id)) { state.customQuestions.push(q); ids.add(q.id); } });
+  }
+  if (result.present.notes && result.notes.length) {
+    const ids = new Set(state.notes.map(n => n.id));
+    const sigs = new Set(state.notes.map(n => n.title + '\u0001' + n.content));
+    result.notes.forEach(n => {
+      const sig = n.title + '\u0001' + n.content;
+      if (ids.has(n.id) || sigs.has(sig)) return;
+      state.notes.push(n);
+      ids.add(n.id);
+      sigs.add(sig);
+    });
+  }
+  if (result.present.progress) {
+    Object.keys(result.progress).forEach(id => {
+      const inc = result.progress[id];
+      const cur = state.progress[id];
+      if (!cur) { state.progress[id] = inc; return; }
+      ['seen', 'correct', 'wrong', 'wrongCount', 'streak'].forEach(k => {
+        cur[k] = Math.max(Number(cur[k]) || 0, Number(inc[k]) || 0);
+      });
+      cur.mastery = Math.max(Number(cur.mastery) || 0, Number(inc.mastery) || 0);
+      cur.lastSeen = Math.max(Number(cur.lastSeen) || 0, Number(inc.lastSeen) || 0);
+      if (!cur.note && inc.note) cur.note = inc.note;
+      if (!cur.lastStatus && inc.lastStatus) cur.lastStatus = inc.lastStatus;
+    });
+  }
+  if (result.present.wrongIds) {
+    const set = new Set(state.wrongIds);
+    result.wrongIds.forEach(id => set.add(id));
+    state.wrongIds = Array.from(set);
+  }
+  if (result.present.favIds) {
+    const set = new Set(state.favIds);
+    result.favIds.forEach(id => set.add(id));
+    state.favIds = Array.from(set);
+  }
+  if (result.present.activity) {
+    Object.keys(result.activity).forEach(k => {
+      const inc = result.activity[k];
+      const cur = state.activity[k];
+      if (!cur) { state.activity[k] = { total: inc.total, correct: inc.correct }; return; }
+      cur.total = Math.max(Number(cur.total) || 0, Number(inc.total) || 0);
+      cur.correct = Math.max(Number(cur.correct) || 0, Number(inc.correct) || 0);
+    });
+  }
+  state.session = null;
+  state.draft = null;
+  refreshQuestionIndex();
+  saveState();
+  renderAll();
+}
+
 function handleBackupFile(file) {
   if (!file) return;
   if (file.size > 5 * 1024 * 1024) { toast('备份文件过大（超过 5MB）'); return; }
@@ -816,30 +894,46 @@ function handleBackupFile(file) {
     if (result.present.customCourses || result.present.customQuestions) coverParts.push('自建题库');
     if (result.present.notes) coverParts.push('笔记');
     if (result.hasLearning) coverParts.push('学习记录');
+    const beforeWrong = state.wrongIds.length;
+    const beforeSeen = Object.keys(state.progress).length;
     showModal({
-      title: '导入备份？',
-      body: `备份包含：自建题目 ${importQ} 道、笔记 ${importN} 条${learningText}。导入后会覆盖当前的${coverParts.join('、')}（当前自建 ${state.customQuestions.length} 题、笔记 ${state.notes.length} 条），此操作不可撤销。`,
-      okText: '覆盖导入',
-      danger: true,
+      title: '导入备份',
+      body: `备份包含：自建题目 ${importQ} 道、笔记 ${importN} 条${learningText}。\n\n推荐「合并导入」：把备份内容追加到当前数据（当前错题 ${beforeWrong} 题、有记录的题 ${beforeSeen} 道），重复的自动跳过，不会清除任何已有做题数据。\n「覆盖导入」会用备份完全替换当前记录，无法撤销。`,
+      okText: '合并导入',
+      danger: false,
       onOk: () => {
-        if (result.present.customCourses) state.customCourses = result.customCourses;
-        if (result.present.customQuestions) state.customQuestions = result.customQuestions;
-        if (result.present.notes) state.notes = result.notes;
-        if (result.present.progress) state.progress = result.progress;
-        if (result.present.wrongIds) state.wrongIds = result.wrongIds;
-        if (result.present.favIds) state.favIds = result.favIds;
-        if (result.present.activity) state.activity = result.activity;
-        if (result.setup) state.setup = result.setup;
-        if (result.theme) {
-          state.theme = result.theme;
-          document.documentElement.dataset.theme = state.theme;
-        }
-        state.session = null;
-        state.draft = null;
-        refreshQuestionIndex();
-        saveState();
-        renderAll();
-        toast(`已导入备份：自建 ${state.customQuestions.length} 题、笔记 ${state.notes.length} 条`);
+        mergeBackupData(result);
+        toast(`已合并导入：错题 ${state.wrongIds.length} 题、自建 ${state.customQuestions.length} 道、笔记 ${state.notes.length} 条`);
+      },
+      altText: '覆盖导入',
+      altDanger: true,
+      onAlt: () => {
+        showModal({
+          title: '确认覆盖导入？',
+          body: `将用备份替换当前的${coverParts.join('、')}（当前自建 ${state.customQuestions.length} 题、笔记 ${state.notes.length} 条、错题 ${beforeWrong} 题），此操作不可撤销。若只想追加，请返回上一页选择「合并导入」。`,
+          okText: '确认覆盖',
+          danger: true,
+          onOk: () => {
+            if (result.present.customCourses) state.customCourses = result.customCourses;
+            if (result.present.customQuestions) state.customQuestions = result.customQuestions;
+            if (result.present.notes) state.notes = result.notes;
+            if (result.present.progress) state.progress = result.progress;
+            if (result.present.wrongIds) state.wrongIds = result.wrongIds;
+            if (result.present.favIds) state.favIds = result.favIds;
+            if (result.present.activity) state.activity = result.activity;
+            if (result.setup) state.setup = result.setup;
+            if (result.theme) {
+              state.theme = result.theme;
+              document.documentElement.dataset.theme = state.theme;
+            }
+            state.session = null;
+            state.draft = null;
+            refreshQuestionIndex();
+            saveState();
+            renderAll();
+            toast(`已覆盖导入：自建 ${state.customQuestions.length} 题、笔记 ${state.notes.length} 条`);
+          },
+        });
       },
     });
   };
@@ -1055,7 +1149,7 @@ function renderStatsView() {
     <section class="stats-panel" style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
       <div>
         <h3 style="margin-bottom:4px">数据备份与恢复</h3>
-        <p class="page-sub" style="margin:0">导出的 JSON 文件包含自建科目、自建/上传题库、笔记、练习记录、错题、收藏和设置；换手机或清除站点数据后可导入恢复。当前自建 ${state.customQuestions.length} 题、笔记 ${state.notes.length} 条。</p>
+        <p class="page-sub" style="margin:0">导出的 JSON 文件包含自建科目、自建/上传题库、笔记、练习记录、错题、收藏和设置；换手机或清除站点数据后可导入恢复。导入时可选择「合并导入」，不会清除本机已有的做题数据。当前自建 ${state.customQuestions.length} 题、笔记 ${state.notes.length} 条。</p>
       </div>
       <div class="backup-actions">
         <button type="button" class="btn btn-primary btn-sm" data-action="export-backup">导出备份</button>

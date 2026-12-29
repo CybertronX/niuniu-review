@@ -5,6 +5,7 @@
 // 切题时暂存未提交的作答草稿（只在当前页面生命周期内有效）
 const sessionDrafts = new Map();
 let questionSearchQuery = '';
+let searchTabWasActive = false;
 
 function searchQuestionText(q) {
   const parts = [q.question || '', q.title || '', q.explanation || '', q.courseShort || '', q.typeName || typeBadgeLabel(q)];
@@ -273,20 +274,6 @@ function renderSetupView() {
         </div>
       </div>
     </section>
-
-    <section class="panel search-panel">
-      <div class="panel-head">
-        <div>
-          <h2 class="panel-title">搜索题目</h2>
-          <p class="panel-sub">输入题干、选项或答案里的关键词，立即看答案或单独试做。</p>
-        </div>
-      </div>
-      <div class="search-box">
-        <input id="questionSearch" class="form-control search-input" type="search" placeholder="搜索题干 / 选项 / 答案关键词…" value="${escapeHtml(questionSearchQuery)}" autocomplete="off" aria-label="搜索题目">
-        <button type="button" class="btn btn-ghost btn-sm" data-action="clear-search" id="searchClearBtn" ${questionSearchQuery ? '' : 'hidden'}>清空</button>
-      </div>
-      <div id="searchResults" class="search-results">${searchResultsHtml()}</div>
-    </section>
   `;
 }
 
@@ -339,30 +326,71 @@ function bindSetupEvents(root) {
     state.setup = { ...cfg };
     startQuiz(cfg);
   });
+}
+
+function searchViewHtml() {
+  return `
+    <section class="panel search-panel">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">搜索题目</h2>
+          <p class="panel-sub">输入题干、选项或答案里的关键词，立即看答案或单独试做。</p>
+        </div>
+      </div>
+      <div class="search-box">
+        <input id="questionSearch" class="form-control search-input" type="search" placeholder="搜索题干 / 选项 / 答案关键词…" value="${escapeHtml(questionSearchQuery)}" autocomplete="off" aria-label="搜索题目">
+        <button type="button" class="btn btn-ghost btn-sm" data-action="clear-search" id="searchClearBtn" ${questionSearchQuery ? '' : 'hidden'}>清空</button>
+      </div>
+      <div id="searchResults" class="search-results">${searchResultsHtml()}</div>
+    </section>
+  `;
+}
+
+function bindSearchEvents(root) {
   const searchInput = root.querySelector('#questionSearch');
   const searchResults = root.querySelector('#searchResults');
   const searchClear = root.querySelector('#searchClearBtn');
-  if (searchInput && searchResults) {
-    searchInput.addEventListener('input', () => {
-      questionSearchQuery = searchInput.value;
-      searchResults.innerHTML = searchResultsHtml();
-      if (searchClear) searchClear.hidden = !questionSearchQuery.trim();
-    });
-    searchResults.addEventListener('click', e => {
-      const btn = e.target.closest('[data-action="search-practice"]');
-      if (!btn) return;
-      const id = btn.dataset.id;
-      if (!id || !BY_ID.has(id)) return;
-      startQuiz({ ...state.setup, range: 'all', count: 1, order: 'random' }, [id]);
-    });
-    if (searchClear) searchClear.addEventListener('click', () => {
-      questionSearchQuery = '';
-      searchInput.value = '';
-      searchResults.innerHTML = '';
-      searchClear.hidden = true;
-      searchInput.focus();
-    });
+  if (!searchInput || !searchResults) return;
+  searchInput.addEventListener('input', () => {
+    questionSearchQuery = searchInput.value;
+    searchResults.innerHTML = searchResultsHtml();
+    if (searchClear) searchClear.hidden = !questionSearchQuery.trim();
+  });
+  searchResults.addEventListener('click', e => {
+    const btn = e.target.closest('[data-action="search-practice"]');
+    if (!btn) return;
+    const id = btn.dataset.id;
+    if (!id || !BY_ID.has(id)) return;
+    startQuiz({ ...state.setup, range: 'all', count: 1, order: 'random' }, [id]);
+  });
+  if (searchClear) searchClear.addEventListener('click', () => {
+    questionSearchQuery = '';
+    searchInput.value = '';
+    searchResults.innerHTML = '';
+    searchClear.hidden = true;
+    searchInput.focus();
+  });
+}
+
+function renderSearchView() {
+  const root = document.getElementById('view-search');
+  if (!root) return;
+  const active = state.tab === 'search';
+  if (!root.dataset.ready) {
+    root.innerHTML = searchViewHtml();
+    bindSearchEvents(root);
+    root.dataset.ready = '1';
+  } else {
+    const results = root.querySelector('#searchResults');
+    if (results) results.innerHTML = searchResultsHtml();
+    const clear = root.querySelector('#searchClearBtn');
+    if (clear) clear.hidden = !questionSearchQuery.trim();
   }
+  if (active && !searchTabWasActive && window.innerWidth > 900) {
+    const input = root.querySelector('#questionSearch');
+    if (input) input.focus();
+  }
+  searchTabWasActive = active;
 }
 
 function renderQuizView() {
@@ -520,7 +548,12 @@ function renderQuizCard(q) {
 
   return `
     <div class="quiz-shell">
-      <div class="quiz-card">
+      <div class="quiz-layout">
+        <button type="button" class="quiz-side quiz-side-prev" data-action="prev" ${s.index <= 0 ? 'disabled' : ''} aria-label="上一题" title="上一题（←）">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+          <span>上一题</span>
+        </button>
+        <div class="quiz-card">
         <div class="quiz-top">
           <div class="quiz-meta">
             <span class="quiz-index">第 ${s.index + 1} / ${total} 题</span>
@@ -558,6 +591,11 @@ function renderQuizCard(q) {
             ? `<button type="button" class="btn btn-primary btn-sm" data-action="next" ${answered ? '' : 'disabled'}>查看本组结果</button>`
             : `<button type="button" class="btn btn-ghost btn-sm" data-action="next">下一题 →</button>`}
         </div>
+        </div>
+        <button type="button" class="quiz-side quiz-side-next" data-action="next" ${isLast && !answered ? 'disabled' : ''} aria-label="${isLast ? '查看本组结果' : '下一题'}" title="${isLast ? '查看本组结果' : '下一题（→）'}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+          <span>${isLast ? '看结果' : '下一题'}</span>
+        </button>
       </div>
     </div>
   `;

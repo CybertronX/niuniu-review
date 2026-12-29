@@ -1,5 +1,5 @@
 /* 牛牛复习 Service Worker：离线缓存与自动更新 */
-const CACHE_NAME = 'niuniu-review-v8';
+const CACHE_NAME = 'niuniu-review-v11';
 const INDEX_URL = new URL('./index.html', self.location).href;
 const CORE_ASSETS = [
   './',
