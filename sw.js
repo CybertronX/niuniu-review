@@ -1,5 +1,5 @@
-/* 牛牛复习 Service Worker：离线缓存与更新 */
-const CACHE_NAME = 'niuniu-review-v4';
+/* 牛牛复习 Service Worker：离线缓存与自动更新 */
+const CACHE_NAME = 'niuniu-review-v8';
 const INDEX_URL = new URL('./index.html', self.location).href;
 const CORE_ASSETS = [
   './',
@@ -15,11 +15,20 @@ const CORE_ASSETS = [
   './icons/apple-touch-icon.png',
 ];
 
+/* 绕过 HTTP 缓存取最新资源，避免新版本装进旧文件 */
+function freshRequest(url) {
+  return new Request(url, { cache: 'no-store' });
+}
+
 self.addEventListener('install', event => {
   event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(CORE_ASSETS))
-      .then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then(cache =>
+      Promise.all(CORE_ASSETS.map(url =>
+        fetch(freshRequest(url))
+          .then(res => (res && res.ok ? cache.put(url, res) : null))
+          .catch(() => null)
+      ))
+    ).then(() => self.skipWaiting())
   );
 });
 
@@ -39,7 +48,7 @@ self.addEventListener('fetch', event => {
 
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
+      fetch(freshRequest(req.url))
         .then(res => {
           if (res && res.ok) {
             const copy = res.clone();
@@ -52,18 +61,16 @@ self.addEventListener('fetch', event => {
     return;
   }
 
+  // 资源采用「网络优先，离线回退缓存」：有网永远拿最新版，断网照常可用
   event.respondWith(
-    caches.match(req).then(cached => {
-      const network = fetch(req)
-        .then(res => {
-          if (res && res.status === 200 && res.type === 'basic') {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then(cache => cache.put(req, copy));
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || network;
-    })
+    fetch(freshRequest(req.url))
+      .then(res => {
+        if (res && res.status === 200) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put(req, copy));
+        }
+        return res;
+      })
+      .catch(() => caches.match(req))
   );
 });

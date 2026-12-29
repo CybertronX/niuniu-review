@@ -2,6 +2,67 @@
    刷题：组题、答题、判分、结果页
    ============================================================ */
 
+// 切题时暂存未提交的作答草稿（只在当前页面生命周期内有效）
+const sessionDrafts = new Map();
+let questionSearchQuery = '';
+
+function searchQuestionText(q) {
+  const parts = [q.question || '', q.title || '', q.explanation || '', q.courseShort || '', q.typeName || typeBadgeLabel(q)];
+  if (q.type === 'cloze') {
+    parts.push(q.fullAnswer || '', q.text || '');
+    (q.blanks || []).forEach(b => parts.push((b.answers || []).join(' ')));
+  } else {
+    (q.options || []).forEach(o => parts.push(o.text));
+    (q.answer || []).forEach(k => parts.push(k, optionText(q, k)));
+  }
+  return parts.join(' ').toLowerCase();
+}
+
+function searchQuestions(query) {
+  const tokens = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return { total: 0, list: [] };
+  const list = [];
+  let total = 0;
+  for (const q of QUESTIONS) {
+    const hay = searchQuestionText(q);
+    if (tokens.every(t => hay.includes(t))) {
+      total += 1;
+      if (list.length < 50) list.push(q);
+    }
+  }
+  return { total, list };
+}
+
+function searchResultsHtml() {
+  const query = questionSearchQuery.trim();
+  if (!query) return '';
+  const { total, list } = searchQuestions(query);
+  if (!total) return `<div class="search-empty">没有找到包含「${escapeHtml(query)}」的题目，换个关键词试试。</div>`;
+  const items = list.map(q => {
+    const optionsHtml = q.type !== 'cloze' && q.options
+      ? `<div class="qi-options">${q.options.map(o => `<span class="${q.answer.includes(o.key) ? 'opt-correct' : ''}"><b>${o.key}.</b> ${escapeHtml(o.text)}</span>`).join('')}</div>`
+      : '';
+    const clozeLine = q.type === 'cloze'
+      ? `<div class="qi-question">${escapeHtml(q.question)}</div><div class="qi-answer">答案：${escapeHtml(q.blanks.map(b => b.answers[0]).join('；'))}</div>`
+      : `<div class="qi-question">${escapeHtml(q.question)}</div>${optionsHtml}<div class="qi-answer">正确答案：${correctAnswerHtml(q)}</div>`;
+    return `
+      <article class="question-item">
+        <div class="qi-head">
+          <span class="badge badge-course ${courseTone(q.course)}">${escapeHtml(q.courseShort)}</span>
+          <span class="badge badge-type type-${q.type}">${escapeHtml(q.typeName || typeBadgeLabel(q))}</span>
+          ${q.custom ? '<span class="badge badge-soft">自建</span>' : ''}
+          <span class="qi-spacer"></span>
+        </div>
+        ${clozeLine}
+        <div class="qi-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-action="search-practice" data-id="${q.id}">试做本题</button>
+        </div>
+      </article>`;
+  }).join('');
+  const more = total > list.length ? `，仅显示前 ${list.length} 道` : '';
+  return `<div class="search-count">找到 <strong>${total}</strong> 道相关题目${more}</div>${items}`;
+}
+
 function getConfigTypes(config) {
   if (Array.isArray(config.types)) return config.types;
   if (config.type && config.type !== 'all') return [config.type];
@@ -64,6 +125,7 @@ function getSessionQuestion(q) {
 }
 
 function startQuiz(config, explicitIds) {
+  sessionDrafts.clear();
   let qs;
   if (explicitIds && explicitIds.length) {
     const ids = shuffle(explicitIds.slice());
@@ -211,6 +273,20 @@ function renderSetupView() {
         </div>
       </div>
     </section>
+
+    <section class="panel search-panel">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">搜索题目</h2>
+          <p class="panel-sub">输入题干、选项或答案里的关键词，立即看答案或单独试做。</p>
+        </div>
+      </div>
+      <div class="search-box">
+        <input id="questionSearch" class="form-control search-input" type="search" placeholder="搜索题干 / 选项 / 答案关键词…" value="${escapeHtml(questionSearchQuery)}" autocomplete="off" aria-label="搜索题目">
+        <button type="button" class="btn btn-ghost btn-sm" data-action="clear-search" id="searchClearBtn" ${questionSearchQuery ? '' : 'hidden'}>清空</button>
+      </div>
+      <div id="searchResults" class="search-results">${searchResultsHtml()}</div>
+    </section>
   `;
 }
 
@@ -263,6 +339,30 @@ function bindSetupEvents(root) {
     state.setup = { ...cfg };
     startQuiz(cfg);
   });
+  const searchInput = root.querySelector('#questionSearch');
+  const searchResults = root.querySelector('#searchResults');
+  const searchClear = root.querySelector('#searchClearBtn');
+  if (searchInput && searchResults) {
+    searchInput.addEventListener('input', () => {
+      questionSearchQuery = searchInput.value;
+      searchResults.innerHTML = searchResultsHtml();
+      if (searchClear) searchClear.hidden = !questionSearchQuery.trim();
+    });
+    searchResults.addEventListener('click', e => {
+      const btn = e.target.closest('[data-action="search-practice"]');
+      if (!btn) return;
+      const id = btn.dataset.id;
+      if (!id || !BY_ID.has(id)) return;
+      startQuiz({ ...state.setup, range: 'all', count: 1, order: 'random' }, [id]);
+    });
+    if (searchClear) searchClear.addEventListener('click', () => {
+      questionSearchQuery = '';
+      searchInput.value = '';
+      searchResults.innerHTML = '';
+      searchClear.hidden = true;
+      searchInput.focus();
+    });
+  }
 }
 
 function renderQuizView() {
@@ -281,7 +381,7 @@ function renderQuizView() {
   }
   const q = getSessionQuestion(BY_ID.get(s.ids[s.index]));
   if (!q) { state.session = null; renderQuizView(); return; }
-  if (!state.draft) state.draft = makeDraft(q);
+  if (!state.draft) state.draft = sessionDrafts.get(q.id) || makeDraft(q);
   root.innerHTML = renderQuizCard(q);
   bindQuizEvents(root, q);
   if (s.answers[q.id]) fillFeedbackCloze(q);
@@ -377,7 +477,10 @@ function buildClozeParagraphs(container, q, values, mode, details) {
       input.setAttribute('aria-label', `第${n}空`);
       input.autocomplete = 'off';
       input.spellcheck = false;
-      input.style.width = (blankWidth(blank.answers[0]) + 2.4) + 'em';
+      const fullBlank = q.blanks.length === 1 && q.text.trim() === '{{1}}';
+      const rawWidth = blankWidth(blank.answers[0]);
+      const widthChars = fullBlank ? Math.max(rawWidth, Math.min(Math.max(String(blank.answers[0] || '').length, 8), 24)) : rawWidth;
+      input.style.width = (widthChars + 2.4) + 'em';
       if (mode === 'answered') {
         input.disabled = true;
         const ok = details && details[idx] ? details[idx].correct : false;
@@ -398,10 +501,11 @@ function buildClozeParagraphs(container, q, values, mode, details) {
 
 function renderClozePrompt(q, answered) {
   const values = answered ? answered.inputs : (state.draft ? state.draft.inputs : []);
+  const fullBlank = q.blanks.length === 1 && q.text.trim() === '{{1}}';
   return `
-    <h2 class="quiz-question"><span class="q-sub">简答挖空 · 把关键词补全</span>${escapeHtml(q.title)}</h2>
+    <h2 class="quiz-question"><span class="q-sub">${fullBlank ? '整句作答 · 完整写出答案' : '简答挖空 · 把关键词补全'}</span>${escapeHtml(q.title)}</h2>
     <div class="cloze-text" id="clozeText"></div>
-    <div class="cloze-hint" id="clozeHint">${answered ? '对照下方逐空结果，看看哪一空没想起来。' : '点击空格查看提示；不确定可以先提交，再对照答案。'}</div>
+    <div class="cloze-hint" id="clozeHint">${answered ? '对照下方逐空结果，看看哪一空没想起来。' : fullBlank ? '答案已全部挖空，写出完整答案后提交，或点「不会，看答案」。' : '点击空格查看提示；不确定可以先提交，再对照答案。'}</div>
   `;
 }
 
@@ -447,6 +551,13 @@ function renderQuizCard(q) {
           `}
         </div>
         <div id="feedbackArea">${answered ? renderFeedback(q, answered, isLast) : ''}</div>
+        <div class="quiz-nav">
+          <button type="button" class="btn btn-ghost btn-sm" data-action="prev" ${s.index <= 0 ? 'disabled' : ''}>← 上一题</button>
+          <span class="quiz-nav-pos">${s.index + 1} / ${total}</span>
+          ${isLast
+            ? `<button type="button" class="btn btn-primary btn-sm" data-action="next" ${answered ? '' : 'disabled'}>查看本组结果</button>`
+            : `<button type="button" class="btn btn-ghost btn-sm" data-action="next">下一题 →</button>`}
+        </div>
       </div>
     </div>
   `;
@@ -459,6 +570,8 @@ function bindQuizEvents(root, q) {
   if (favBtn) favBtn.addEventListener('click', () => toggleFav(q.id, favBtn));
   const exitBtn = root.querySelector('[data-action="exit-quiz"]');
   if (exitBtn) exitBtn.addEventListener('click', exitQuiz);
+  root.querySelectorAll('[data-action="prev"]').forEach(btn => btn.addEventListener('click', prevQuestion));
+  root.querySelectorAll('[data-action="next"]').forEach(btn => btn.addEventListener('click', nextQuestion));
 
   if (q.type === 'cloze') {
     const clozeText = root.querySelector('#clozeText');
@@ -475,7 +588,7 @@ function bindQuizEvents(root, q) {
         });
         inp.addEventListener('focus', () => {
           const idx = Number(inp.dataset.blank);
-          if (hint) hint.textContent = `第${idx + 1}空提示：${q.blanks[idx].hint}`;
+          if (hint) hint.textContent = q.blanks[idx].hint ? `第${idx + 1}空提示：${q.blanks[idx].hint}` : `第${idx + 1}空：完整写出答案`;
         });
       });
     }
@@ -493,8 +606,6 @@ function bindQuizEvents(root, q) {
     return;
   }
 
-  const next = root.querySelector('[data-action="next"]');
-  if (next) next.addEventListener('click', nextQuestion);
   const note = root.querySelector('textarea[data-note]');
   if (note) {
     let timer = null;
@@ -644,6 +755,32 @@ function saveNote(id, value) {
   saveState();
 }
 
+function saveCurrentDraft() {
+  const s = state.session;
+  if (!s || s.finished) return;
+  const id = s.ids[s.index];
+  if (!id || s.answers[id] || !state.draft) return;
+  sessionDrafts.set(id, state.draft);
+}
+
+function goToQuestion(index) {
+  const s = state.session;
+  if (!s || s.finished) return;
+  if (index < 0 || index >= s.ids.length || index === s.index) return;
+  saveCurrentDraft();
+  s.index = index;
+  state.draft = null;
+  saveState();
+  renderAll();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function prevQuestion() {
+  const s = state.session;
+  if (!s || s.finished) return;
+  goToQuestion(s.index - 1);
+}
+
 function nextQuestion() {
   const s = state.session;
   if (!s || s.finished) return;
@@ -651,16 +788,13 @@ function nextQuestion() {
     s.finished = true;
     s.finishedAt = Date.now();
     state.draft = null;
+    sessionDrafts.clear();
     saveState();
     renderAll();
     window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
   }
-  s.index += 1;
-  state.draft = null;
-  saveState();
-  renderAll();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  goToQuestion(s.index + 1);
 }
 
 function exitQuiz() {
@@ -754,7 +888,10 @@ function bindSummaryEvents(root) {
   });
   const again = root.querySelector('[data-action="again"]');
   if (again) again.addEventListener('click', () => {
-    const cfg = { ...s.config };
+    // 单题试做（搜索/错题/收藏/自建里的「试做本题」）结束后，按组题页的筛选设置再来一组，而不是只出 1 题
+    const cfg = s.config && Number(s.config.count) === 1
+      ? { ...state.setup }
+      : { ...s.config };
     if (cfg.range !== 'all') {
       const pool = selectQuestions(cfg);
       if (!pool.length) cfg.range = 'all';
@@ -782,8 +919,21 @@ function handleGlobalKeydown(e) {
   const q = getSessionQuestion(BY_ID.get(state.session.ids[state.session.index]));
   if (!q) return;
   const ans = state.session.answers[q.id];
+  const inputLike = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  if (e.key === 'ArrowLeft' && !inputLike) {
+    e.preventDefault();
+    prevQuestion();
+    return;
+  }
+  if (e.key === 'ArrowRight' && !inputLike) {
+    if (state.session.index < state.session.ids.length - 1 || ans) {
+      e.preventDefault();
+      nextQuestion();
+    }
+    return;
+  }
   if (ans) {
-    if (e.key === 'Enter' || e.key === 'ArrowRight') {
+    if (e.key === 'Enter') {
       if (tag === 'BUTTON' || tag === 'SUMMARY' || tag === 'A' || tag === 'INPUT') return;
       e.preventDefault();
       nextQuestion();

@@ -1441,8 +1441,52 @@ function detectSectionType(line) {
   return null;
 }
 
+const DOC_SECTION_HEADINGS = {
+  教材: null, 练习册: null, 词汇: null, 课文: null, 重点词汇: null, 重点句子: null, 语法: null,
+  阅读理解: 'single', 完形填空: 'single', 单项选择: 'single', 选择题: 'single',
+  翻译: 'cloze', 翻译题: 'cloze', 句子翻译: 'cloze', 写作: null, 听力: null,
+};
+
+function detectDocHeading(line) {
+  const t = line.replace(/[\s　]/g, '');
+  if (!t || t.length > 12) return null;
+  const plain = t.replace(/^[（(]?[一二三四五六七八九十\d]{1,2}[)）、.．]?\s*/, '');
+  return Object.prototype.hasOwnProperty.call(DOC_SECTION_HEADINGS, plain) ? { plain, type: DOC_SECTION_HEADINGS[plain] } : null;
+}
+
+function countMatches(str, re) {
+  return (String(str || '').match(re) || []).length;
+}
+
+function isCjkDominant(line) {
+  const s = String(line || '');
+  const cjk = countMatches(s, /[\u4e00-\u9fff]/g);
+  const latin = countMatches(s, /[A-Za-z]/g);
+  return cjk >= 2 && cjk >= latin;
+}
+
+function isEnglishDominant(line) {
+  const s = String(line || '');
+  const latin = countMatches(s, /[A-Za-z]/g);
+  const cjk = countMatches(s, /[\u4e00-\u9fff]/g);
+  return latin >= 6 && cjk === 0;
+}
+
+// 同一行里「英文原句 + 中文翻译」，如英语翻译题
+function splitEnglishChinese(line) {
+  const s = String(line || '');
+  const m = s.match(/[\u4e00-\u9fff]/);
+  if (!m || m.index <= 0) return null;
+  const en = s.slice(0, m.index).trim();
+  const zh = s.slice(m.index).trim();
+  if (countMatches(en, /[A-Za-z]/g) < 6) return null;
+  if (countMatches(zh, /[\u4e00-\u9fff]/g) < 4) return null;
+  if (/[（(]$/.test(en)) return null;
+  return { en, zh };
+}
+
 function parseQuestionStart(line) {
-  let m = line.match(/^[（(【\[]?\s*(?:第\s*)?(\d{1,4})\s*(?:题)?\s*[.、．:：)）\]】]\s*(.+)$/);
+  let m = line.match(/^[（(【\[]?\s*(?:第\s*)?(\d{1,4})\s*(?:题)?\s*(?:[.、．:：)）\]】]|[,，](?=\s))\s*(.+)$/);
   if (m && m[2].trim()) return { num: Number(m[1]), rest: m[2].trim() };
   m = line.match(/^[（(]\s*(\d{1,4})\s*[）)]\s*(.+)$/);
   if (m && m[2].trim()) return { num: Number(m[1]), rest: m[2].trim() };
@@ -1454,7 +1498,8 @@ function splitInlineOptions(line) {
   if (!all.length || all[0].index > 2) return null;
   const chain = [all[0]];
   for (let i = 1; i < all.length; i++) {
-    const expected = String.fromCharCode(65 + chain.length);
+    // 允许从任意字母开始（如 C. ... D. ...）
+    const expected = String.fromCharCode(chain[chain.length - 1][1].toUpperCase().charCodeAt(0) + 1);
     if (all[i][1].toUpperCase() === expected) chain.push(all[i]);
     else if (chain.length >= 2) break;
   }
@@ -1469,7 +1514,32 @@ function splitInlineOptions(line) {
   return out.length >= 2 ? out : null;
 }
 
+// 题干和选项挤在同一行：题干…… A.xxx B.xxx C.xxx D.xxx
+function splitStemInlineOptions(text) {
+  const re = /\s+([A-H])[.、．)）]\s*/g;
+  let m;
+  while ((m = re.exec(text))) {
+    if (m[1] !== 'A') continue;
+    const tail = text.slice(m.index).trim();
+    const opts = splitInlineOptions(tail);
+    if (opts && opts.length >= 2) {
+      const stem = text.slice(0, m.index).trim();
+      if (stem) return { stem, options: opts };
+    }
+  }
+  return null;
+}
+
+function splitBulletOptions(line) {
+  if (!/^[◎○●◉◯▪•]/.test(line)) return null;
+  const parts = line.split(/[◎○●◉◯▪•]/).map(s => s.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  return parts.map(text => ({ key: '', text }));
+}
+
 function parseOptionLineForBank(line) {
+  const bullets = splitBulletOptions(line);
+  if (bullets) return bullets;
   const inline = splitInlineOptions(line);
   if (inline) return inline;
   const m = line.match(/^[（(]?([A-Ha-h])[）)]?\s*[.、．:：)）]\s*(.+)$/) || line.match(/^[（(]?([A-Ha-h])[）)]\s*(.+)$/);
@@ -1479,6 +1549,7 @@ function parseOptionLineForBank(line) {
 
 function acceptOptionsForCur(cur, opts) {
   if (!opts || !opts.length) return false;
+  if (opts[0].key === '') return cur.options.length + opts.length <= 8;
   const expected = String.fromCharCode(65 + cur.options.length);
   const first = opts[0].key;
   if (first === expected) return true;
@@ -1560,6 +1631,23 @@ function buildClozeFromQA(prompt, answerRaw) {
   return { type: 'cloze', question: prompt, title: prompt, prompt, text, blanks, fullAnswer: answer };
 }
 
+// 翻译题：整句答案作为唯一空，全挖空
+function buildTranslationCloze(enLines, zhAnswer) {
+  const prompt = smartJoinLines(Array.isArray(enLines) ? enLines : String(enLines || '').split(/\n+/));
+  const answer = String(zhAnswer || '').trim();
+  if (!prompt || !answer) return null;
+  return {
+    type: 'cloze',
+    question: prompt,
+    title: prompt,
+    prompt: '',
+    text: '{{1}}',
+    blanks: [{ answers: [answer], hint: '' }],
+    fullAnswer: answer,
+    explanation: '',
+  };
+}
+
 function smartJoinLines(lines) {
   let out = '';
   for (const raw of lines) {
@@ -1576,6 +1664,8 @@ function smartJoinLines(lines) {
 
 function finalizeParsedQuestion(cur, answerKey) {
   let stem = smartJoinLines(cur.stemLines).replace(/[ \t]+/g, ' ').trim();
+  // 判断题干尾部的 “True / False” 标记（如 “1. xxx. True False”）
+  stem = stem.replace(/\s*[（(]?\s*(?:True|T)\s*(?:[/／|,，]|or)?\s*(?:False|F)\s*[）)]?\s*$/i, '').trim();
   let answerRaw = smartJoinLines(cur.answerLines);
   let explanation = smartJoinLines(cur.explanationLines);
   if (!stem) return null;
@@ -1729,6 +1819,7 @@ function parseQuestionBankText(rawText) {
   let inAnswerKey = false;
   let sectionJustChanged = false;
   let skipped = 0;
+  let englishSkipped = 0;
   let blankBefore = false;
 
   const nextNonEmpty = startIdx => {
@@ -1741,16 +1832,42 @@ function parseQuestionBankText(rawText) {
 
   const looksLikeQuestionStart = (idx, rest) => {
     if (/[？?]|（\s*）|\(\s*\)|____|【[^】]+】/.test(rest)) return true;
+    if (/\bTrue\b/i.test(rest) && /\bFalse\b/i.test(rest)) return true;
     const next = nextNonEmpty(idx + 1);
     if (/^[（(]?[A-H][）)]?\s*[.、．:：)）]/.test(next)) return true;
+    if (/^[◎○●◉◯▪•]/.test(next)) return true;
+    if (/^(?:True|T)\s*[\/／|]?\s*(?:False|F)\s*$/i.test(next)) return true;
     return /^(?:【\s*(?:参考)?答案\s*】|(?:参考)?答案|正确答案|答\s*[:：])/i.test(next);
+  };
+
+  // 翻译题：编号英文原句（可跨行）+ 下一行中文翻译，或同一行「英文. 中文」
+  const detectTranslation = (idx, qm) => {
+    const rest = qm.rest;
+    const same = splitEnglishChinese(rest);
+    if (same) return { en: [same.en], zh: same.zh, endIndex: idx };
+    if (!isEnglishDominant(rest)) return null;
+    const enLines = [rest];
+    for (let j = idx + 1; j < lines.length && j <= idx + 4; j++) {
+      const t = lines[j].trim();
+      if (!t) return null;
+      if (/^(?:【\s*(?:参考)?答案\s*】|(?:参考)?答案|正确答案|答\s*[:：]|解析\s*[:：]|【\s*解析\s*】)/i.test(t)) return null;
+      if (isCjkDominant(t) && countMatches(t, /[\u4e00-\u9fff]/g) >= 4) return { en: enLines, zh: t, endIndex: j };
+      if (parseQuestionStart(t) || detectSectionType(t) || detectDocHeading(t) || parseOptionLineForBank(t)) return null;
+      if (isEnglishDominant(t)) { enLines.push(t); continue; }
+      return null;
+    }
+    return null;
   };
 
   const flush = () => {
     if (!cur) return;
     const q = finalizeParsedQuestion(cur, answerKey);
     if (q) parsed.push(q);
-    else skipped += 1;
+    else {
+      skipped += 1;
+      const stemAll = cur.stemLines.join(' ');
+      if (!cur.answerLines.length && cur.stemLines.length && countMatches(stemAll, /[\u4e00-\u9fff]/g) < 4 && countMatches(stemAll, /[A-Za-z]/g) >= 12) englishSkipped += 1;
+    }
     cur = null;
   };
 
@@ -1765,6 +1882,15 @@ function parseQuestionBankText(rawText) {
     if (sec) {
       flush();
       sectionType = sec;
+      sectionJustChanged = true;
+      inAnswerKey = false;
+      continue;
+    }
+    const docHead = detectDocHeading(trimmed);
+    if (docHead) {
+      flush();
+      sectionType = docHead.type;
+      lastNum = 0;
       sectionJustChanged = true;
       inAnswerKey = false;
       continue;
@@ -1789,40 +1915,68 @@ function parseQuestionBankText(rawText) {
       cur.mode = 'explanation';
       continue;
     }
+    const preQm = parseQuestionStart(trimmed);
+    if (preQm) {
+      const tr = detectTranslation(i, preQm);
+      if (tr) {
+        flush();
+        const tq = buildTranslationCloze(tr.en, tr.zh);
+        if (tq) parsed.push(tq);
+        i = tr.endIndex;
+        lastNum = 0;
+        sectionJustChanged = false;
+        inAnswerKey = false;
+        continue;
+      }
+    }
     if (cur && cur.stemLines.length) {
       const opts = parseOptionLineForBank(trimmed);
       if (opts && acceptOptionsForCur(cur, opts)) {
+        if (opts[0].key === '') opts.forEach((o, idx) => { o.key = String.fromCharCode(65 + cur.options.length + idx); });
         cur.options.push(...opts);
         cur.mode = 'options';
         continue;
       }
     }
     const choiceLike = sectionType === 'single' || sectionType === 'multiple' || sectionType === 'judge';
-    let qm = parseQuestionStart(trimmed);
+    let qm = preQm;
     if (!qm && choiceLike) {
       const loose = trimmed.match(/^(\d{1,4})[ \t　]+([^\d].*)$/);
       if (loose && loose[2].trim()) qm = { num: Number(loose[1]), rest: loose[2].trim() };
     }
     if (qm) {
       let accept = !cur || sectionJustChanged;
-      if (!accept && qm.num >= lastNum) {
+      if (!accept) {
+        const looksQ = looksLikeQuestionStart(i, qm.rest);
+        const parenPoint = /^[（(]\s*\d+\s*[）)]/.test(trimmed);
         if (choiceLike) {
-          accept = qm.num > lastNum || hadBlank || looksLikeQuestionStart(i, qm.rest);
+          accept = qm.num > lastNum || hadBlank || (looksQ && qm.num >= lastNum);
+        } else if (cur.mode === 'answer') {
+          if (parenPoint && !looksQ) accept = false;
+          else if (looksQ && qm.num >= lastNum) accept = true;
+          else if (hadBlank && looksQ) accept = true;
+          else if (hadBlank && qm.num >= lastNum && qm.rest.length >= 10) accept = true;
+          else if (qm.num === lastNum + 1 && !cur.answerLines.some(l => /^\d{1,2}[.、．]/.test(l)) && qm.rest.length >= 12) accept = true;
+          else if (hadBlank && qm.num < lastNum && qm.rest.length >= 12) accept = true;
         } else {
-          const looksQ = looksLikeQuestionStart(i, qm.rest);
-          const parenPoint = /^[（(]\s*\d+\s*[）)]/.test(trimmed);
-          if (cur.mode === 'answer') {
-            if (parenPoint && !looksQ) accept = false;
-            else if (looksQ) accept = true;
-            else if (qm.num === lastNum + 1 && !cur.answerLines.some(l => /^\d{1,2}[.、．]/.test(l)) && qm.rest.length >= 12) accept = true;
-          } else {
-            accept = qm.num > lastNum || hadBlank || looksQ;
-          }
+          accept = qm.num > lastNum || hadBlank || looksQ || isEnglishDominant(qm.rest);
         }
       }
       if (accept) {
         flush();
-        cur = { num: qm.num, stemLines: [qm.rest], options: [], answerLines: [], explanationLines: [], mode: 'stem', sectionType };
+        let stemText = qm.rest;
+        let inlineOpts = null;
+        const stemSplit = splitStemInlineOptions(stemText);
+        if (stemSplit) { stemText = stemSplit.stem; inlineOpts = stemSplit.options; }
+        cur = {
+          num: qm.num,
+          stemLines: [stemText],
+          options: inlineOpts || [],
+          answerLines: [],
+          explanationLines: [],
+          mode: inlineOpts ? 'options' : 'stem',
+          sectionType,
+        };
         lastNum = qm.num;
         sectionJustChanged = false;
         inAnswerKey = false;
@@ -1837,7 +1991,9 @@ function parseQuestionBankText(rawText) {
     }
   }
   flush();
-  if (skipped) warnings.push(`有 ${skipped} 道题缺少答案或格式不完整，已跳过`);
+  if (englishSkipped) warnings.push(`有 ${englishSkipped} 条英文句子没有给出答案或中文翻译（如选词填空原句），已跳过`);
+  const otherSkipped = skipped - englishSkipped;
+  if (otherSkipped > 0) warnings.push(`有 ${otherSkipped} 道题缺少答案或格式不完整，已跳过`);
   if (!parsed.length) {
     const notesQ = extractClozeFromNotes(text);
     if (notesQ.length) {
@@ -1846,6 +2002,77 @@ function parseQuestionBankText(rawText) {
     }
   }
   return { questions: parsed, warnings };
+}
+
+function docxLetters(n) {
+  let out = '';
+  let num = Math.max(1, Number(n) || 1);
+  while (num > 0) {
+    const rem = (num - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    num = Math.floor((num - 1) / 26);
+  }
+  return out;
+}
+
+function docxRoman(n) {
+  const map = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];
+  let num = Math.max(1, Number(n) || 1);
+  let out = '';
+  map.forEach(([v, s]) => { while (num >= v) { out += s; num -= v; } });
+  return out;
+}
+
+function formatDocxListNumber(n, fmt) {
+  if (fmt === 'upperLetter') return docxLetters(n);
+  if (fmt === 'lowerLetter') return docxLetters(n).toLowerCase();
+  if (fmt === 'upperRoman') return docxRoman(n);
+  if (fmt === 'lowerRoman') return docxRoman(n).toLowerCase();
+  if (fmt === 'decimalZero') return n < 10 ? '0' + n : String(n);
+  return String(n);
+}
+
+// 解析 DOCX 的 word/numbering.xml，还原 Word 自动编号（题号与选项字母）
+function parseDocxNumbering(xml) {
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  if (doc.getElementsByTagName('parsererror').length) return null;
+  const valOf = (parent, tag) => {
+    const el = parent.getElementsByTagName(tag)[0];
+    return el ? el.getAttribute('w:val') : null;
+  };
+  const readLevels = parent => {
+    const levels = {};
+    const lvlEls = Array.from(parent.getElementsByTagName('w:lvl'));
+    lvlEls.forEach(lv => {
+      const ilvl = lv.getAttribute('w:ilvl') || '0';
+      levels[ilvl] = {
+        start: Number(valOf(lv, 'w:start') || 1),
+        numFmt: valOf(lv, 'w:numFmt') || 'decimal',
+        lvlText: valOf(lv, 'w:lvlText') || `%${Number(ilvl) + 1}.`,
+      };
+    });
+    return levels;
+  };
+  const abstracts = {};
+  Array.from(doc.getElementsByTagName('w:abstractNum')).forEach(abs => {
+    abstracts[abs.getAttribute('w:abstractNumId')] = readLevels(abs);
+  });
+  const nums = {};
+  Array.from(doc.getElementsByTagName('w:num')).forEach(num => {
+    const numId = num.getAttribute('w:numId');
+    const absId = valOf(num, 'w:abstractNumId');
+    if (numId == null || !abstracts[absId]) return;
+    const levels = { ...abstracts[absId] };
+    Array.from(num.getElementsByTagName('w:lvlOverride')).forEach(ov => {
+      const ilvl = ov.getAttribute('w:ilvl') || '0';
+      const so = ov.getElementsByTagName('w:startOverride')[0];
+      if (so && levels[ilvl]) levels[ilvl] = { ...levels[ilvl], start: Number(so.getAttribute('w:val')) || 1 };
+      const lvlEl = ov.getElementsByTagName('w:lvl')[0];
+      if (lvlEl) levels[ilvl] = readLevels(ov)[ilvl] || levels[ilvl];
+    });
+    nums[numId] = levels;
+  });
+  return { get(numId, ilvl) { const lv = nums[numId]; return lv ? lv[String(ilvl)] : null; } };
 }
 
 async function extractDocxText(arrayBuffer) {
@@ -1858,8 +2085,12 @@ async function extractDocxText(arrayBuffer) {
   if (eocd < 0) throw new Error('DOCX 文件结构损坏');
   const total = dv.getUint16(eocd + 10, true);
   let offset = dv.getUint32(eocd + 16, true);
-  let target = null;
   const decoder = new TextDecoder('utf-8');
+  const parts = {};
+  const want = {
+    'word/document.xml': true,
+    'word/numbering.xml': true,
+  };
   for (let n = 0; n < total; n++) {
     if (dv.getUint32(offset, true) !== 0x02014b50) break;
     const method = dv.getUint16(offset + 10, true);
@@ -1869,30 +2100,84 @@ async function extractDocxText(arrayBuffer) {
     const commentLen = dv.getUint16(offset + 32, true);
     const localOffset = dv.getUint32(offset + 42, true);
     const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLen));
-    if (name === 'word/document.xml') {
+    if (want[name]) {
       const lNameLen = dv.getUint16(localOffset + 26, true);
       const lExtraLen = dv.getUint16(localOffset + 28, true);
       const start = localOffset + 30 + lNameLen + lExtraLen;
       const data = bytes.subarray(start, start + compSize);
-      if (method === 0) target = data;
+      if (method === 0) parts[name] = data;
       else if (method === 8) {
         if (typeof DecompressionStream === 'undefined') throw new Error('当前浏览器不支持 DOCX 解压，请升级浏览器或改用 TXT/粘贴文本');
         const ds = new DecompressionStream('deflate-raw');
         const stream = new Blob([data]).stream().pipeThrough(ds);
-        target = new Uint8Array(await new Response(stream).arrayBuffer());
+        parts[name] = new Uint8Array(await new Response(stream).arrayBuffer());
       }
-      break;
     }
     offset += 46 + nameLen + extraLen + commentLen;
   }
-  if (!target) throw new Error('没有在 DOCX 中找到正文内容');
-  const xml = decoder.decode(target);
+  if (!parts['word/document.xml']) throw new Error('没有在 DOCX 中找到正文内容');
+  const xml = decoder.decode(parts['word/document.xml']);
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   if (!doc.getElementsByTagName('parsererror').length) {
-    const paras = Array.from(doc.getElementsByTagName('w:p')).map(p =>
-      Array.from(p.getElementsByTagName('w:t')).map(t => t.textContent || '').join('')
-    );
-    return paras.join('\n');
+    let numbering = null;
+    try {
+      if (parts['word/numbering.xml']) numbering = parseDocxNumbering(decoder.decode(parts['word/numbering.xml']));
+    } catch (e) { numbering = null; }
+    const body = doc.getElementsByTagName('w:body')[0];
+    if (!body) return '';
+    const counters = {};
+    const collectParaText = node => {
+      let s = '';
+      const kids = node.childNodes || [];
+      for (let k = 0; k < kids.length; k++) {
+        const c = kids[k];
+        const ln = c.localName || c.nodeName;
+        if (ln === 'pPr') continue;
+        if (ln === 't') s += c.textContent || '';
+        else if (ln === 'tab') s += '\t';
+        else if (ln === 'br' || ln === 'cr') s += '\n';
+        else if (ln === 'p') continue;
+        else s += collectParaText(c);
+      }
+      return s;
+    };
+    const paragraphLabel = p => {
+      if (!numbering) return '';
+      const numIdEl = p.getElementsByTagName('w:numId')[0];
+      if (!numIdEl) return '';
+      const numId = numIdEl.getAttribute('w:val');
+      const ilvlEl = p.getElementsByTagName('w:ilvl')[0];
+      const ilvl = Number(ilvlEl ? ilvlEl.getAttribute('w:val') : 0) || 0;
+      const fmt = numbering.get(numId, ilvl);
+      if (!fmt || fmt.numFmt === 'bullet' || fmt.numFmt === 'none') return '';
+      if (!counters[numId]) counters[numId] = [];
+      if (counters[numId][ilvl] == null) counters[numId][ilvl] = fmt.start;
+      const n = counters[numId][ilvl];
+      counters[numId][ilvl] = n + 1;
+      for (let lv = ilvl + 1; lv < 9; lv++) counters[numId][lv] = null;
+      const label = String(fmt.lvlText || '%1').replace(/%(\d)/g, () => formatDocxListNumber(n, fmt.numFmt));
+      return label + ' ';
+    };
+    const out = [];
+    const bodyKids = Array.from(body.childNodes || []).filter(n => n.nodeType === 1);
+    bodyKids.forEach(node => {
+      const ln = node.localName || node.nodeName;
+      if (ln === 'p') {
+        out.push(paragraphLabel(node) + collectParaText(node));
+      } else if (ln === 'tbl') {
+        Array.from(node.childNodes || []).filter(r => r.nodeType === 1 && (r.localName || r.nodeName) === 'tr').forEach(tr => {
+          const cells = Array.from(tr.childNodes || [])
+            .filter(tc => tc.nodeType === 1 && (tc.localName || tc.nodeName) === 'tc')
+            .map(tc => Array.from(tc.childNodes || [])
+              .filter(x => x.nodeType === 1 && (x.localName || x.nodeName) === 'p')
+              .map(p => collectParaText(p))
+              .join(' ')
+              .trim());
+          out.push(cells.join('\t'));
+        });
+      }
+    });
+    return out.join('\n');
   }
   return xml.replace(/<\/w:p>/g, '\n').replace(/<w:tab\/>/g, '\t').replace(/<[^>]+>/g, '');
 }
@@ -2759,9 +3044,27 @@ function bindCustomEvents(root) {
 
 function setupPwa() {
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('sw.js').catch(() => {});
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloading = false;
+    // 新版本 Service Worker 接管后自动刷新一次页面，让新版样式和脚本立即生效
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading) return;
+      reloading = true;
+      location.reload();
     });
+    const doRegister = () => {
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+        const checkUpdate = () => { reg.update().catch(() => {}); };
+        // 从桌面图标切回前台 / 从后台恢复时主动检查更新（安卓 PWA 恢复常常不触发页面导航）
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') checkUpdate();
+        });
+        window.addEventListener('pageshow', e => { if (e.persisted) checkUpdate(); });
+        window.addEventListener('focus', checkUpdate);
+      }).catch(() => {});
+    };
+    if (document.readyState === 'complete') doRegister();
+    else window.addEventListener('load', doRegister);
   }
   const installBtn = document.getElementById('installBtn');
   const standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
