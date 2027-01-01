@@ -133,6 +133,33 @@ function refreshQuestionIndex() {
   BY_ID = new Map(QUESTIONS.map(q => [q.id, q]));
 }
 
+/* 修复历史存档里格式不完整/版本不匹配的作答记录，避免渲染时整页空白 */
+function sanitizeSessionAnswers() {
+  const s = state && state.session;
+  if (!s) return;
+  if (!s.answers || typeof s.answers !== 'object' || Array.isArray(s.answers)) s.answers = {};
+  if (!s.optionOrders || typeof s.optionOrders !== 'object') s.optionOrders = {};
+  if (!s.config || typeof s.config !== 'object') s.config = { ...state.setup };
+  Object.keys(s.answers).forEach(id => {
+    const a = s.answers[id];
+    const q = BY_ID.get(id);
+    let ok = !!(a && typeof a === 'object' && typeof a.status === 'string');
+    if (ok && q && q.type === 'cloze') {
+      ok = Array.isArray(q.blanks) && Array.isArray(a.details) && a.details.length === q.blanks.length &&
+        a.details.every(d => d && typeof d === 'object' && typeof d.correct === 'boolean');
+      if (ok) {
+        a.inputs = Array.isArray(a.inputs) ? a.inputs : a.details.map(d => d.user || '');
+        a.total = q.blanks.length;
+        a.correctCount = a.details.filter(d => d.correct).length;
+      }
+    } else if (ok && q && Array.isArray(q.options)) {
+      ok = Array.isArray(a.selected);
+      if (ok) a.selected = a.selected.filter(k => q.options.some(o => o.key === k));
+    }
+    if (!ok) delete s.answers[id];
+  });
+}
+
 function defaultState() {
   return {
     theme: 'light',
@@ -199,6 +226,7 @@ function loadState() {
 
 let state = loadState();
 refreshQuestionIndex();
+sanitizeSessionAnswers();
 let noteSaveTimer = null;
 let toastTimer = null;
 let reciteRevealed = {};
@@ -358,6 +386,40 @@ function switchTab(tab) {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+function renderViewSafe(tab, fn) {
+  const el = document.getElementById('view-' + tab);
+  if (!el) return;
+  try {
+    fn();
+  } catch (err) {
+    console.error('[牛牛复习] 渲染异常：' + tab, err);
+    const msg = (err && (err.message || String(err))) || '未知错误';
+    el.innerHTML = `
+      <div class="empty-state render-error">
+        <h3>这一块加载出错了</h3>
+        <p>错误信息：<code>${escapeHtml(msg)}</code></p>
+        <p>多数是本机「当前这一组练习」的旧存档格式不兼容导致的，做题记录、错题、收藏、自建题库和笔记都不受影响。</p>
+        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:12px">
+          <button class="btn btn-primary" type="button" data-repair="1">修复并重试</button>
+          <button class="btn btn-ghost" type="button" data-hard-reload="1">强制刷新</button>
+        </div>
+      </div>`;
+    const repair = el.querySelector('[data-repair]');
+    if (repair) repair.addEventListener('click', () => {
+      state.session = null;
+      state.draft = null;
+      sanitizeSessionAnswers();
+      saveState();
+      renderAll();
+      toast('已修复，练习记录未受影响');
+    });
+    const reload = el.querySelector('[data-hard-reload]');
+    if (reload) reload.addEventListener('click', () => {
+      location.href = location.pathname + '?r=' + Date.now();
+    });
+  }
+}
+
 function renderAll() {
   document.documentElement.dataset.theme = state.theme;
   document.querySelectorAll('.tab').forEach(t => {
@@ -371,13 +433,13 @@ function renderAll() {
   });
   renderHeaderBadges();
   updateTodayPill();
-  renderQuizView();
-  renderReciteView();
-  renderSearchView();
-  renderWrongView();
-  renderFavView();
-  renderCustomView();
-  renderStatsView();
+  renderViewSafe('quiz', renderQuizView);
+  renderViewSafe('recite', renderReciteView);
+  renderViewSafe('search', renderSearchView);
+  renderViewSafe('wrong', renderWrongView);
+  renderViewSafe('fav', renderFavView);
+  renderViewSafe('custom', renderCustomView);
+  renderViewSafe('stats', renderStatsView);
 }
 
 /* ============================================================
