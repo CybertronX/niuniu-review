@@ -1,13 +1,13 @@
 /* 牛牛复习 Service Worker：离线缓存与自动更新 */
-const CACHE_NAME = 'niuniu-review-v12';
+const CACHE_NAME = 'niuniu-review-v13';
 const INDEX_URL = new URL('./index.html', self.location).href;
 const CORE_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=12',
-  './data.js?v=12',
-  './quiz.js?v=12',
-  './app.js?v=12',
+  './styles.css?v=13',
+  './data.js?v=13',
+  './quiz.js?v=13',
+  './app.js?v=13',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
